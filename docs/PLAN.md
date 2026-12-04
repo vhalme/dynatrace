@@ -24,7 +24,7 @@ Budget: about 4 hours of build, as the brief asks; review and README on top.
 - [x] Correct for a statement seen for the first time
 - [x] Collector's own queries ignored
 - [x] Results in `monitoring` schema, own table design
-- [x] UI reads `monitoring` (Supabase `supabase-js`, public key from config)
+- [x] UI reads `monitoring` (Supabase Data API with `postgrest-js`, the part of `supabase-js` that calls it; public key from config)
 - [x] Top queries, last 15 min, sortable by total, mean, calls; long SQL readable
 - [x] Row click: chart of mean latency and calls per interval
 - [x] Loading, empty, error states; refresh button
