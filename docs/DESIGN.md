@@ -39,11 +39,9 @@ which is worse than a lower bound. ([ADR 0003](adr/0003-intervals-with-a-counter
 cancelled statements are never counted by `pg_stat_statements`.
 
 **The last snapshot must be complete.** "No last-snapshot row" means "first seen" only if every
-entry the previous poll could see is in the last snapshot. So the reader keeps entries whose
-query text `pg_stat_statements` cannot read (text NULL, stored as `<text unavailable>`) instead of
-dropping them. The `stats_since` of a missing row cannot tell the difference: a statement is
-invisible during its first execution and appears afterwards with `stats_since` at its start, so
-"created before the previous poll" is also true of a new statement whose first run spanned a poll.
+entry the previous poll could see is in the last snapshot, so the reader never drops an entry it
+can see (entries with unreadable text are kept). `stats_since` cannot replace this: a statement is
+invisible during its first run and appears with `stats_since` at its start.
 
 **Known limit.** Changing `IGNORED_ROLES` between runs makes old entries look first-seen.
 Clear `monitoring.last_snapshot` and `monitoring.poll` when changing it.
