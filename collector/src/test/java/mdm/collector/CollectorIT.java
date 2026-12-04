@@ -1,6 +1,7 @@
 package mdm.collector;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -14,6 +15,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -103,7 +105,8 @@ class CollectorIT {
         collector.pollOnce();
 
         assertEquals(2, callsOf("probe_shop"), "the shop's query is collected");
-        assertEquals(0, count("SELECT count(*) FROM monitoring.statement WHERE role_name IN ('mdm_collector', '" + UI_ROLE + "')"));
+        assertEquals(0, count("SELECT count(*) FROM monitoring.statement WHERE role_name = 'mdm_collector'"), "own role");
+        assertEquals(0, count("SELECT count(*) FROM monitoring.statement WHERE role_name = '" + UI_ROLE + "'"), "ignored role");
         assertEquals(0, count("SELECT count(*) FROM monitoring.statement WHERE query LIKE '%secret-in-ddl%'"));
     }
 
@@ -113,12 +116,34 @@ class CollectorIT {
         // pg_stat_statements shows a statement only after its first execution finishes, with
         // stats_since at its start: before the poll that follows, yet it was not in the last snapshot.
         CompletableFuture<Void> slow = CompletableFuture.runAsync(() -> adminExecuteUnchecked("SELECT pg_sleep(2) AS probe_span"));
-        Thread.sleep(1000);
+        waitUntilRunning("probe_span");
         collector.pollOnce();
-        slow.get();
+        slow.get(10, TimeUnit.SECONDS);
         collector.pollOnce();
 
         assertEquals(1, callsOf("probe_span"));
+        // The case this test is about: the statement was created before the poll that ran during it.
+        assertEquals(1, count("SELECT count(*) FROM monitoring.last_snapshot ls"
+                + " JOIN monitoring.statement s USING (userid, dbid, queryid, toplevel)"
+                + " WHERE s.query LIKE '%probe_span%'"
+                + " AND ls.stats_since < (SELECT polled_at FROM monitoring.poll ORDER BY id OFFSET 1 LIMIT 1)"));
+    }
+
+    @Test
+    void droppedConnection_failsOnePoll_thenReconnects_withNothingLostOrCountedTwice() throws Exception {
+        run("SELECT name AS probe_drop FROM items WHERE id = ?", 3);
+        collector.pollOnce();
+        run("SELECT name AS probe_drop FROM items WHERE id = ?", 4);
+        collector.pollOnce();
+
+        // Kill the collector's connection, as a pooler restart or a network drop would.
+        adminExecute("SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE usename = 'mdm_collector'");
+        run("SELECT name AS probe_drop FROM items WHERE id = ?", 5);
+        assertThrows(SQLException.class, collector::pollOnce, "the poll on the dead connection fails");
+        collector.pollOnce();
+
+        // The 5 calls land in the poll after the reconnect: none lost, none counted twice.
+        assertEquals(List.of(4L, 5L), callsPerPoll("probe_drop"));
     }
 
     // --- helpers ---
@@ -149,6 +174,18 @@ class CollectorIT {
         } catch (SQLException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** Waits until the marker's statement is executing in another session. */
+    private static void waitUntilRunning(String marker) throws Exception {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            if (count("SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND pid <> pg_backend_pid()"
+                    + " AND query LIKE '%" + marker + "%'") > 0) {
+                return;
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError(marker + " never started");
     }
 
     private static long callsOf(String marker) throws SQLException {
