@@ -105,6 +105,10 @@ The UI identifies a statement by the surrogate `statement.id`: `queryid` is a 64
 loses precision as a JSON number in JavaScript. The tables are created by `postgres`, so the
 brief's `supabase-expose-monitoring.sql` works as written.
 
+Alternatives considered (no snapshot table, text on every row, baseline in memory, raw totals
+with deltas at read time, deltas in SQL) and why they were rejected:
+[ADR 0002](adr/0002-monitoring-tables.md).
+
 ## 5. Read side — Decided 2026-12-04
 
 Three SQL functions, called with `supabase-js` `.schema('monitoring').rpc()`:
