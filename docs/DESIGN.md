@@ -57,16 +57,15 @@ entry's creation, not per interval, and are not used.
 1. Read `now()` (the database clock) and the entries from `pg_stat_statements`. The
    extension's schema is looked up once at startup from `pg_extension`, because Supabase has it
    in `extensions` and a stock server in `public`.
-2. Take the previous poll and the last snapshot from the collector's cache of the database
-   (reloaded first if the newest stored poll is not the cached one).
+2. Read the previous poll's time and the last snapshot from the `monitoring` tables.
 3. `DeltaCalculator.diff(previous, current)`: a pure function, no JDBC.
 4. Insert the poll row, the statements seen for the first time and the `statement_delta` rows;
    upsert the snapshot rows that changed and delete the ones that disappeared; delete polls
-   older than 7 days (their deltas cascade); commit; then update the cache.
+   older than 7 days (their deltas cascade); commit.
 
-Only what changed is written: about 30 statements per poll instead of about 190 (ADR 0007). The
-last snapshot lives in the database and is updated in the same transaction as the deltas are
-written; the collector's memory is only a cache of it, loaded with each connection. A failed poll writes nothing, so the next one diffs against the old last snapshot:
+Only what changed is written (ADR 0007). The collector keeps no state between polls: the last
+snapshot lives in the database and is updated in the same transaction as the deltas are
+written. A failed poll writes nothing, so the next one diffs against the old last snapshot:
 one longer interval, nothing lost and nothing counted twice. A restarted collector continues
 from the stored last snapshot.
 
@@ -159,7 +158,7 @@ transaction and a pure function; a framework would add more than it saves.
 | `DeltaCalculator` | the table in §1 |
 | `StatStatementsReader` | the one SELECT on `pg_stat_statements` |
 | `MonitoringStore` | previous poll, last snapshot, writes |
-| `Collector` | `pollOnce()`: the transaction in §2; holds the cache of the last committed poll |
+| `Collector` | `pollOnce()`: the transaction in §2 |
 
 One thread, so no shared mutable state. Sleeping a full interval after each poll (fixed delay,
 not fixed rate): a slow poll is never followed at once by another on a database that is already

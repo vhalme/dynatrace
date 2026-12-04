@@ -84,10 +84,7 @@ public final class MonitoringStore {
         return ids;
     }
 
-    /**
-     * Stores statements seen for the first time and returns their ids. A plain insert: if one were
-     * already stored, the cache would be wrong, and the failed poll reloads it.
-     */
+    /** Stores statements seen for the first time and returns their ids. */
     public Map<StatementKey, Long> insertStatements(Connection connection, Collection<ObservedStatement> statements,
                                                     Instant now) throws SQLException {
         Map<StatementKey, Long> ids = new HashMap<>();

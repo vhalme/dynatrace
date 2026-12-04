@@ -218,27 +218,6 @@ class CollectorIT {
     }
 
     @Test
-    void tablesEmptiedWhileRunning_nextPollStartsOverWithACompleteSnapshot() throws Exception {
-        run("SELECT name AS probe_emptied FROM items WHERE id = ?", 2);
-        collector.pollOnce();
-        collector.pollOnce();
-
-        // As DESIGN.md instructs for a change of ignored roles: the statements table is kept.
-        adminExecute("TRUNCATE monitoring.statement_delta, monitoring.poll, monitoring.last_snapshot RESTART IDENTITY");
-        collector.pollOnce();
-
-        assertEquals(1, count("SELECT count(*) FROM monitoring.poll WHERE interval_start IS NULL"), "a first poll");
-        assertEquals(0, count("SELECT count(*) FROM monitoring.statement_delta"));
-        assertEquals(1, count("SELECT count(*) FROM monitoring.last_snapshot l JOIN monitoring.statement st"
-                + " USING (userid, dbid, queryid, toplevel) WHERE st.query LIKE '%probe_emptied%'"),
-                "the idle statement is in the snapshot again");
-
-        run("SELECT name AS probe_emptied FROM items WHERE id = ?", 3);
-        collector.pollOnce();
-        assertEquals(List.of(3L), callsPerPoll("probe_emptied"));
-    }
-
-    @Test
     void droppedConnection_failsOnePoll_thenReconnects_withNothingLostOrCountedTwice() throws Exception {
         run("SELECT name AS probe_drop FROM items WHERE id = ?", 3);
         collector.pollOnce();

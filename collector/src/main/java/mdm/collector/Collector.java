@@ -6,18 +6,16 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.function.Function;
+import java.util.Set;
 import java.util.logging.Level;
 import java.util.stream.Collectors;
 import java.util.logging.Logger;
 
 /**
- * One poll: read, diff, store, all in one transaction (DESIGN.md §2). Each poll writes only what
- * changed; what the last committed poll left in the database is kept in memory (ADR 0007).
+ * One poll: read, diff, store, all in one transaction (DESIGN.md §2). The previous poll is read
+ * from the database each time, and only what changed is written (ADR 0007).
  */
 public final class Collector {
 
@@ -32,16 +30,6 @@ public final class Collector {
     private final MonitoringStore store = new MonitoringStore();
     private Connection connection;
     private StatStatementsReader reader;
-    private Committed committed;
-
-    /**
-     * What the last committed poll left in the database: a cache of it, never ahead of it. Loaded
-     * with each new connection, replaced only after a commit, reloaded when the database no longer
-     * ends at the cached poll (tables emptied, or another writer), dropped with a failed poll.
-     */
-    private record Committed(Instant lastPollAt, Map<StatementKey, Reading> lastSnapshot,
-                             Map<StatementKey, Long> statementIds) {
-    }
 
     public Collector(Config config) {
         this.config = config;
@@ -52,40 +40,30 @@ public final class Collector {
         try {
             Connection c = connection();
             Instant now = store.now(c);
-            if (!Objects.equals(store.lastPollAt(c), committed.lastPollAt())) {
-                committed = load(c); // the database changed under the cache
-            }
+            Instant previousPollAt = store.lastPollAt(c);
+            Map<StatementKey, Reading> previous = store.lastSnapshot(c);
             List<ObservedStatement> observed = reader.read(c, config.ignoredRoles());
             List<Reading> readings = observed.stream().map(ObservedStatement::reading).toList();
-            Instant previousPollAt = committed.lastPollAt();
-            Map<StatementKey, Reading> previous = committed.lastSnapshot();
-            Map<StatementKey, Reading> current = readings.stream()
-                    .collect(Collectors.toMap(Reading::key, Function.identity()));
 
             List<StatementDelta> deltas = calculator.diff(previousPollAt, now, previous, readings);
 
             long pollId = store.insertPoll(c, now, calculator.intervalStart(previousPollAt, now));
-            Map<StatementKey, Long> ids = new HashMap<>(committed.statementIds());
+            Map<StatementKey, Long> ids = store.statementIds(c);
             ids.putAll(store.insertStatements(c,
                     observed.stream().filter(o -> !ids.containsKey(o.reading().key())).toList(), now));
             store.insertDeltas(c, pollId, deltas, ids);
+            Set<StatementKey> current = readings.stream().map(Reading::key).collect(Collectors.toSet());
             store.saveSnapshotChanges(c,
                     readings.stream().filter(r -> !r.equals(previous.get(r.key()))).toList(),
-                    previous.keySet().stream().filter(key -> !current.containsKey(key)).toList());
+                    previous.keySet().stream().filter(key -> !current.contains(key)).toList());
             store.deletePollsBefore(c, now.minus(RETENTION));
             c.commit();
-            committed = new Committed(now, current, ids);
             log(previousPollAt, now, readings.size(), deltas);
         } catch (SQLException | RuntimeException e) {
-            // Nothing of this poll is stored. A new connection next time, and the cache loaded with it,
-            // also cover a dropped connection.
+            // Nothing of this poll is stored. A new connection next time also covers a dropped one.
             closeQuietly();
             throw e;
         }
-    }
-
-    private Committed load(Connection c) throws SQLException {
-        return new Committed(store.lastPollAt(c), store.lastSnapshot(c), store.statementIds(c));
     }
 
     private void log(Instant previousPollAt, Instant now, int statements, List<StatementDelta> deltas) {
@@ -110,8 +88,6 @@ public final class Collector {
                 statement.execute("SET extra_float_digits = 3");
             }
             reader = StatStatementsReader.create(connection);
-            committed = load(connection);
-            connection.commit();
         }
         return connection;
     }
@@ -126,6 +102,5 @@ public final class Collector {
             LOG.log(Level.FINE, "Close failed", e);
         }
         connection = null;
-        committed = null;
     }
 }

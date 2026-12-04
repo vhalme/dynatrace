@@ -1,4 +1,4 @@
-# 0007 Collector: write only what changed, with memory as a cache of the database
+# 0007 Collector: write only what changed
 
 Status: accepted, 2026-12-04. Changes a consequence of [ADR 0002](0002-monitoring-tables.md).
 
@@ -18,64 +18,50 @@ All of it scales with everything `pg_stat_statements` holds, not with what happe
 
 ## Decision
 
-**The database holds the truth; the collector's memory is a cache of what its last committed
-poll left there.** The cache holds the time of the last poll, the last snapshot and the statement
-ids. Each poll, still in one transaction:
+Each poll, still in one transaction and still reading its starting point from the database:
 
-1. read `pg_stat_statements`, diff against the cached snapshot (`DeltaCalculator`, unchanged);
-2. insert the poll, the statements seen for the first time, and the deltas;
-3. upsert only the readings that changed, delete only the entries that disappeared;
-4. commit, then replace the cache with what was read.
+1. read the previous poll's time, the last snapshot and the statement ids from `monitoring`;
+2. read `pg_stat_statements`, diff against the last snapshot (`DeltaCalculator`, unchanged);
+3. insert the poll, the statements seen for the first time, and the deltas;
+4. upsert only the readings that changed, delete only the entries that disappeared; commit.
 
-The cache is never ahead of the database:
-
-- **Loaded** with each new connection: at start, and after any failed poll, because a failed poll
-  closes the connection.
-- **Replaced** only after a commit.
-- **Reloaded** when the database no longer ends where the cache says: each poll compares the
-  newest stored `polled_at` with the cached one. That catches tables emptied while the collector
-  runs (DESIGN.md tells you to do that when changing the ignored roles), and another writer.
-  Without this check the cache would silently diverge; after a later restart, unchanged statements
-  would look first seen and be counted with their whole lifetime.
-
-New statements are inserted with a plain `INSERT`: if one were already stored the cache would be
-wrong, the poll fails, and the next one reloads.
+The collector keeps no state between polls, so a restart or a failed poll needs no rule of its
+own: the next poll starts from whatever the last commit left in the database.
 
 ## Measured after (12 polls under the same load)
 
 | Per poll | Before | After |
 |---|---|---|
-| SQL statements | about 190 | 30 |
-| Snapshot rows written | 174 | 12.4 (one per statement that ran) |
-| Database time | about 95 ms | 34 ms |
+| SQL statements | about 190 | 32 |
+| Snapshot rows written | 174 | 12.6 (one per statement that ran) |
 
-The before figures average a longer run with more varied load, so the time comparison is
-approximate; the statement and row counts follow from the design. A `kill -9` and restart during
-the run: the first poll after it covered exactly the 38 seconds since the last committed poll,
-with calls in proportion, and no restart flags.
+The statement and row counts follow from the design. Database time is not in the table: two runs
+after the change gave 146 and 358 ms per poll, dominated by spikes of up to 0.7 s on Supabase's
+free tier in statements the change did not touch (the read of `pg_stat_statements` itself, the
+poll insert), so it could not be compared with the 95 ms before.
 
 ## Tests
 
-- `CollectorIT`: a restarted collector continues from the stored snapshot; the stored snapshot
-  equals what was read after new, changed, idle and vanished statements; idle polls write no
-  snapshot row (row versions unchanged); tables emptied while running make the next poll start
-  over with a complete snapshot. Putting back the old full rewrite, leaving vanished rows, or
-  removing the reload check each fails one of them.
-- Not caught by a test: a cache that is never updated after a commit. The reload check then
-  reloads it every poll: the numbers stay right and only the saving is lost. The live
-  measurement above is what shows it.
+`CollectorIT`: the stored snapshot equals what was read after new, changed, idle and vanished
+statements; idle polls write no snapshot row (row versions unchanged); a restarted collector
+continues from the stored snapshot. Putting back the full rewrite or leaving vanished rows each
+fails one of them.
 
-## Measured and not done
+## Considered and not done
 
-Reading `pg_stat_statements` without query text (`pg_stat_statements(false)`), the optimisation
-PostgreSQL's documentation suggests for monitoring tools: 0.4 ms faster per poll here (0.8 to
-0.4 ms for the read). Not worth the extra code at this size; it pays from thousands of statements,
-with the text then fetched only for new ones.
+- **The last snapshot and statement ids cached in the collector's memory**, with the database as
+  the recovery copy. Built and measured: it saves the two reads at the start of each poll, about
+  5 ms for the snapshot and under 1 ms for the ids. It needed rules of its own: load with each
+  connection, replace only after a commit, reload when the newest stored poll is not the cached
+  one (tables emptied, another writer). Removed: a few milliseconds per poll did not pay for state
+  that every reader of the collector has to reason about.
+- **Reading `pg_stat_statements` without query text** (`pg_stat_statements(false)`), the
+  optimisation PostgreSQL's documentation suggests for monitoring tools: 0.4 ms faster per poll
+  here (0.8 to 0.4 ms for the read). It pays from thousands of statements, with the text then
+  fetched only for new ones.
 
 ## Consequences
 
-- The collector holds state in memory again, but only as a cache with explicit rules; ADR 0002's
-  argument for keeping the last snapshot in the database stands, since the database copy is what
-  a restart and a failure recover from.
-- One collector per database stays the rule (DESIGN.md §2); a second writer is detected by the
-  reload check and costs reloads, not wrong numbers, as long as their polls do not overlap.
+- The collector stays stateless; ADR 0002's argument for keeping the last snapshot in the
+  database is unchanged.
+- One collector per database stays the rule (DESIGN.md §2).
