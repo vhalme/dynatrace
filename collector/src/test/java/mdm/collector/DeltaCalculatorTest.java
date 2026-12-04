@@ -2,6 +2,7 @@ package mdm.collector;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
@@ -48,6 +49,13 @@ class DeltaCalculatorTest {
         var anHourLater = reading(ORDERS_BY_CUSTOMER, CREATED, counters(50_000, 25_000.0, 0, 0, 0));
 
         assertTrue(diff(T0, T0.plus(Duration.ofHours(1)), List.of(before), List.of(anHourLater)).isEmpty());
+    }
+
+    @Test
+    void intervalStart_isThePreviousPoll_orNoneOnFirstPollAndAfterGap() {
+        assertEquals(T0, calculator.intervalStart(T0, T1));
+        assertNull(calculator.intervalStart(null, T1));
+        assertNull(calculator.intervalStart(T0, T0.plus(Duration.ofHours(1))));
     }
 
     @Test

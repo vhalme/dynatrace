@@ -56,6 +56,15 @@
         <artifactId>maven-surefire-plugin</artifactId>
         <version>${surefire.version}</version>
       </plugin>
+      <!-- Run: ./mvnw -q compile exec:java (environment from ../.env, see README) -->
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>exec-maven-plugin</artifactId>
+        <version>3.8.0</version>
+        <configuration>
+          <mainClass>mdm.collector.Main</mainClass>
+        </configuration>
+      </plugin>
     </plugins>
   </build>
 </project>
