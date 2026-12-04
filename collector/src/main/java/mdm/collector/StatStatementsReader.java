@@ -39,7 +39,7 @@ public final class StatStatementsReader {
             serverVersion = rs.getInt(2);
         }
         String statsSince = serverVersion >= 170000 ? "s.stats_since" : "NULL::timestamptz";
-        return new StatStatementsReader(selectSql(quoteIdentifier(schema), statsSince));
+        return new StatStatementsReader(selectSql(schema, statsSince));
     }
 
     private static String selectSql(String schema, String statsSince) {
@@ -82,9 +82,5 @@ public final class StatStatementsReader {
                 rs.getLong("shared_blks_hit"), rs.getLong("shared_blks_read"));
         Instant since = statsSince == null ? null : statsSince.toInstant();
         return new ObservedStatement(new Reading(key, since, counters), rs.getString("rolname"), rs.getString("query"));
-    }
-
-    private static String quoteIdentifier(String name) {
-        return "\"" + name.replace("\"", "\"\"") + "\"";
     }
 }

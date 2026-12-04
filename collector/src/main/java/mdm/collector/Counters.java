@@ -6,8 +6,6 @@ package mdm.collector;
  */
 public record Counters(long calls, double totalExecTimeMs, long rows, long sharedBlksHit, long sharedBlksRead) {
 
-    public static final Counters ZERO = new Counters(0, 0, 0, 0, 0);
-
     /** True if any counter went down, which cumulative counters only do when they restarted. */
     public boolean anyLowerThan(Counters earlier) {
         return calls < earlier.calls

@@ -136,7 +136,7 @@ transaction and a pure function; a framework would add more than it saves.
 
 | File | Job |
 |---|---|
-| `Main` | read config, start a single-thread `ScheduledExecutorService` with fixed delay, shutdown hook |
+| `Main` | read config, then loop on the main thread: poll, sleep one interval |
 | `Config` | `DATABASE_URL` (the `postgresql://` form `load.js` uses, converted to a JDBC URL and properties), `POLL_INTERVAL_SECONDS` (15), `IGNORED_ROLES` |
 | `StatementKey`, `Counters`, `Reading`, `StatementDelta` | records |
 | `DeltaCalculator` | the table in §1 |
@@ -144,10 +144,11 @@ transaction and a pure function; a framework would add more than it saves.
 | `MonitoringStore` | previous poll, last snapshot, writes |
 | `Collector` | `pollOnce()`: the transaction in §2 |
 
-One thread, so no shared mutable state. Fixed delay, not fixed rate: a slow poll is never
-followed at once by another on a database that is already struggling. Each poll is wrapped in
-try/catch, because an exception would otherwise cancel the schedule silently. One connection,
-validated or reopened at the start of each poll.
+One thread, so no shared mutable state. Sleeping a full interval after each poll (fixed delay,
+not fixed rate): a slow poll is never followed at once by another on a database that is already
+struggling. A failed poll is logged and the loop goes on; it also closes the connection, and the
+next poll opens a new one. No graceful shutdown: a poll is one transaction, so stopping at any
+moment is safe. Extras removed and kept, and why: [ADR 0004](adr/0004-collector-extras-earn-their-place.md).
 
 ## 7. UI — Decided 2026-12-04
 

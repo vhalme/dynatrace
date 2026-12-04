@@ -9,13 +9,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import java.util.stream.Collectors;
 
 /** One poll: read, diff, store, all in one transaction (DESIGN.md §2). */
-public final class Collector implements AutoCloseable {
+public final class Collector {
 
     private static final Logger LOG = Logger.getLogger(Collector.class.getName());
 
@@ -37,8 +35,8 @@ public final class Collector implements AutoCloseable {
     }
 
     public void pollOnce() throws SQLException {
-        Connection c = connection();
         try {
+            Connection c = connection();
             if (!tryPollLock(c)) {
                 c.rollback();
                 LOG.info("Skipped: another collector is polling");
@@ -52,16 +50,15 @@ public final class Collector implements AutoCloseable {
             List<StatementDelta> deltas = calculator.diff(previousPollAt, now, store.lastSnapshot(c), readings);
 
             long pollId = store.insertPoll(c, now, calculator.intervalStart(previousPollAt, now));
-            if (!deltas.isEmpty()) {
-                Map<StatementKey, Long> ids = store.statementIds(c, withDeltas(observed, deltas), now);
-                store.insertDeltas(c, pollId, deltas, ids);
-            }
+            Map<StatementKey, Long> ids = store.statementIds(c, observed, now);
+            store.insertDeltas(c, pollId, deltas, ids);
             store.replaceLastSnapshot(c, readings);
             store.deletePollsBefore(c, now.minus(RETENTION));
             c.commit();
             log(previousPollAt, now, readings.size(), deltas);
         } catch (SQLException | RuntimeException e) {
-            rollbackQuietly(c);
+            // Nothing of this poll is stored. A new connection next time also covers a dropped one.
+            closeQuietly();
             throw e;
         }
     }
@@ -75,12 +72,6 @@ public final class Collector implements AutoCloseable {
         }
     }
 
-    /** Only statements with activity need a row in monitoring.statement. */
-    private static List<ObservedStatement> withDeltas(List<ObservedStatement> observed, List<StatementDelta> deltas) {
-        Set<StatementKey> active = deltas.stream().map(StatementDelta::key).collect(Collectors.toSet());
-        return observed.stream().filter(o -> active.contains(o.reading().key())).toList();
-    }
-
     private void log(Instant previousPollAt, Instant now, int statements, List<StatementDelta> deltas) {
         if (calculator.intervalStart(previousPollAt, now) == null) {
             LOG.info(() -> (previousPollAt == null ? "First poll" : "First poll after a gap since " + previousPollAt)
@@ -92,12 +83,8 @@ public final class Collector implements AutoCloseable {
                 + (restarted > 0 ? ", " + restarted + " with restarted counters" : ""));
     }
 
-    /** One connection, checked before each poll and reopened if the database or network dropped it. */
+    /** One connection, kept between polls; opened again after a failed poll. */
     private Connection connection() throws SQLException {
-        if (connection != null && !connection.isValid(5)) {
-            LOG.warning("Connection lost, reconnecting");
-            closeQuietly();
-        }
         if (connection == null) {
             connection = DriverManager.getConnection(config.jdbcUrl(), config.connectionProperties());
             connection.setAutoCommit(false);
@@ -107,27 +94,15 @@ public final class Collector implements AutoCloseable {
         return connection;
     }
 
-    private static void rollbackQuietly(Connection c) {
-        try {
-            c.rollback();
-        } catch (SQLException e) {
-            LOG.log(Level.FINE, "Rollback failed", e);
-        }
-    }
-
     private void closeQuietly() {
+        if (connection == null) {
+            return;
+        }
         try {
             connection.close();
         } catch (SQLException e) {
             LOG.log(Level.FINE, "Close failed", e);
         }
         connection = null;
-    }
-
-    @Override
-    public void close() {
-        if (connection != null) {
-            closeQuietly();
-        }
     }
 }

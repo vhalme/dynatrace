@@ -43,7 +43,6 @@ public record Config(String jdbcUrl, Properties connectionProperties, Duration p
             properties.setProperty("password", decode(userInfo[1]));
         }
         properties.setProperty("ApplicationName", "mdm-collector");
-        properties.setProperty("reWriteBatchedInserts", "true");
         boolean local = uri.getHost().equals("localhost") || uri.getHost().equals("127.0.0.1");
         properties.setProperty("sslmode", local ? "disable" : "require");
 

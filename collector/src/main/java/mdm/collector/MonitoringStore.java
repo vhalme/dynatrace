@@ -71,7 +71,7 @@ public final class MonitoringStore {
         }
     }
 
-    /** Adds the statements not stored yet, and returns the id of every stored statement. */
+    /** Adds the statements seen for the first time, and returns the id of every stored statement. */
     public Map<StatementKey, Long> statementIds(Connection connection, Collection<ObservedStatement> statements,
                                                 Instant now) throws SQLException {
         try (PreparedStatement insert = connection.prepareStatement("""

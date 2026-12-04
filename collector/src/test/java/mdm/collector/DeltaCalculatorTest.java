@@ -109,7 +109,7 @@ class DeltaCalculatorTest {
     @Test
     void resetWithNoCallsSince_storesNothing() {
         var before = reading(ORDERS_BY_CUSTOMER, CREATED, counters(200, 100.0, 0, 0, 0));
-        var resetIdle = reading(ORDERS_BY_CUSTOMER, T0.plusSeconds(3), Counters.ZERO);
+        var resetIdle = reading(ORDERS_BY_CUSTOMER, T0.plusSeconds(3), counters(0, 0, 0, 0, 0));
 
         assertTrue(diff(T0, T1, List.of(before), List.of(resetIdle)).isEmpty());
     }
