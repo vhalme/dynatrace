@@ -15,7 +15,7 @@ Budget: about 4 hours of build, as the brief asks; review and README on top.
 | 5b | Collector writes only what changed (ADR 0007); simulation test of the delta rule | done 2026-12-04 |
 | 6 | Manual scenarios with `load.js run`, `regress`, `heal`, `reset`, collector stopped; screenshots in `docs/img/` | done 2026-12-04 |
 | 7 | README: run, provider, decisions, use cases with verification, AI use (from AI-LOG), next steps | done 2026-12-04 |
-| 8 | Review pass: fresh clone runs from the README; no secrets in `git log -p` | open |
+| 8 | Review pass: fresh clone runs from the README; no secrets in `git log -p` | done 2026-12-04 |
 
 ## Brief checklist (BRIEF.md)
 
@@ -34,7 +34,7 @@ Budget: about 4 hours of build, as the brief asks; review and README on top.
 - [x] README: 3-5 user stories, each with how it was verified
 - [x] README: AI tools, what for, one real case where AI was wrong and how it was noticed
 - [x] README: how to run, provider, decisions and trade-offs (delta, reset, tables), next steps
-- [ ] No passwords or keys in the repo
+- [x] No passwords or keys in the repo
 - [ ] Database kept available; dev environment ready
 
 ## Verification (end to end)
