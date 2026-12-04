@@ -71,13 +71,29 @@ public final class MonitoringStore {
         }
     }
 
-    /** Adds the statements seen for the first time, and returns the id of every stored statement. */
-    public Map<StatementKey, Long> statementIds(Connection connection, Collection<ObservedStatement> statements,
-                                                Instant now) throws SQLException {
+    /** The id of every stored statement. */
+    public Map<StatementKey, Long> statementIds(Connection connection) throws SQLException {
+        Map<StatementKey, Long> ids = new HashMap<>();
+        try (Statement select = connection.createStatement();
+             ResultSet rs = select.executeQuery("SELECT id, userid, dbid, queryid, toplevel FROM monitoring.statement")) {
+            while (rs.next()) {
+                ids.put(new StatementKey(rs.getLong("userid"), rs.getLong("dbid"), rs.getLong("queryid"),
+                        rs.getBoolean("toplevel")), rs.getLong("id"));
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * Stores statements seen for the first time and returns their ids. A plain insert: if one were
+     * already stored, the cache would be wrong, and the failed poll reloads it.
+     */
+    public Map<StatementKey, Long> insertStatements(Connection connection, Collection<ObservedStatement> statements,
+                                                    Instant now) throws SQLException {
+        Map<StatementKey, Long> ids = new HashMap<>();
         try (PreparedStatement insert = connection.prepareStatement("""
                 INSERT INTO monitoring.statement (userid, dbid, queryid, toplevel, role_name, query, first_seen_at)
-                VALUES (?::oid, ?::oid, ?, ?, ?, ?, ?)
-                ON CONFLICT (userid, dbid, queryid, toplevel) DO NOTHING""")) {
+                VALUES (?::oid, ?::oid, ?, ?, ?, ?, ?) RETURNING id""")) {
             for (ObservedStatement statement : statements) {
                 StatementKey key = statement.reading().key();
                 insert.setLong(1, key.userId());
@@ -87,16 +103,10 @@ public final class MonitoringStore {
                 insert.setString(5, statement.roleName());
                 insert.setString(6, statement.query());
                 insert.setObject(7, utc(now));
-                insert.addBatch();
-            }
-            insert.executeBatch();
-        }
-        Map<StatementKey, Long> ids = new HashMap<>();
-        try (Statement select = connection.createStatement();
-             ResultSet rs = select.executeQuery("SELECT id, userid, dbid, queryid, toplevel FROM monitoring.statement")) {
-            while (rs.next()) {
-                ids.put(new StatementKey(rs.getLong("userid"), rs.getLong("dbid"), rs.getLong("queryid"),
-                        rs.getBoolean("toplevel")), rs.getLong("id"));
+                try (ResultSet rs = insert.executeQuery()) {
+                    rs.next();
+                    ids.put(key, rs.getLong(1));
+                }
             }
         }
         return ids;
@@ -124,35 +134,52 @@ public final class MonitoringStore {
         }
     }
 
-    /** After this poll the last snapshot is exactly what was read: entries that disappeared drop out. */
-    public void replaceLastSnapshot(Connection connection, Collection<Reading> readings) throws SQLException {
-        try (Statement delete = connection.createStatement()) {
-            delete.executeUpdate("DELETE FROM monitoring.last_snapshot");
-        }
-        try (PreparedStatement insert = connection.prepareStatement("""
+    /**
+     * Brings the stored last snapshot to what this poll read, writing only the difference: readings
+     * that are new or changed, and entries that disappeared.
+     */
+    public void saveSnapshotChanges(Connection connection, Collection<Reading> changed,
+                                    Collection<StatementKey> gone) throws SQLException {
+        try (PreparedStatement upsert = connection.prepareStatement("""
                 INSERT INTO monitoring.last_snapshot (userid, dbid, queryid, toplevel, stats_since, calls,
                                                       total_exec_time_ms, rows, shared_blks_hit, shared_blks_read)
-                VALUES (?::oid, ?::oid, ?, ?, ?, ?, ?, ?, ?, ?)""")) {
-            for (Reading reading : readings) {
+                VALUES (?::oid, ?::oid, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (userid, dbid, queryid, toplevel) DO UPDATE SET
+                  stats_since = excluded.stats_since, calls = excluded.calls,
+                  total_exec_time_ms = excluded.total_exec_time_ms, rows = excluded.rows,
+                  shared_blks_hit = excluded.shared_blks_hit, shared_blks_read = excluded.shared_blks_read""")) {
+            for (Reading reading : changed) {
                 StatementKey key = reading.key();
                 Counters counters = reading.counters();
-                insert.setLong(1, key.userId());
-                insert.setLong(2, key.dbId());
-                insert.setLong(3, key.queryId());
-                insert.setBoolean(4, key.topLevel());
+                upsert.setLong(1, key.userId());
+                upsert.setLong(2, key.dbId());
+                upsert.setLong(3, key.queryId());
+                upsert.setBoolean(4, key.topLevel());
                 if (reading.statsSince() == null) {
-                    insert.setNull(5, Types.TIMESTAMP_WITH_TIMEZONE);
+                    upsert.setNull(5, Types.TIMESTAMP_WITH_TIMEZONE);
                 } else {
-                    insert.setObject(5, utc(reading.statsSince()));
+                    upsert.setObject(5, utc(reading.statsSince()));
                 }
-                insert.setLong(6, counters.calls());
-                insert.setDouble(7, counters.totalExecTimeMs());
-                insert.setLong(8, counters.rows());
-                insert.setLong(9, counters.sharedBlksHit());
-                insert.setLong(10, counters.sharedBlksRead());
-                insert.addBatch();
+                upsert.setLong(6, counters.calls());
+                upsert.setDouble(7, counters.totalExecTimeMs());
+                upsert.setLong(8, counters.rows());
+                upsert.setLong(9, counters.sharedBlksHit());
+                upsert.setLong(10, counters.sharedBlksRead());
+                upsert.addBatch();
             }
-            insert.executeBatch();
+            upsert.executeBatch();
+        }
+        try (PreparedStatement delete = connection.prepareStatement("""
+                DELETE FROM monitoring.last_snapshot
+                WHERE userid = ?::oid AND dbid = ?::oid AND queryid = ? AND toplevel = ?""")) {
+            for (StatementKey key : gone) {
+                delete.setLong(1, key.userId());
+                delete.setLong(2, key.dbId());
+                delete.setLong(3, key.queryId());
+                delete.setBoolean(4, key.topLevel());
+                delete.addBatch();
+            }
+            delete.executeBatch();
         }
     }
 

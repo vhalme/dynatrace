@@ -50,6 +50,8 @@ class CollectorIT {
             statement.execute("CREATE TABLE items (id int PRIMARY KEY, name text)");
             statement.execute("INSERT INTO items SELECT g, 'item ' || g FROM generate_series(1, 1000) g");
             statement.execute("GRANT SELECT ON items TO " + UI_ROLE);
+            statement.execute("GRANT USAGE ON SCHEMA monitoring TO " + UI_ROLE);
+            statement.execute("GRANT SELECT ON monitoring.last_snapshot TO " + UI_ROLE);
         }
     }
 
@@ -135,8 +137,11 @@ class CollectorIT {
         // of the reader's query. An idle statement whose total rounds up then looked as if its total
         // time went down.
         Collector behindPooler = new Collector(behindPoolerConfig());
-        runDistinctStatements("probe_idle", 20);
-        assertTrue(roundedTotals("probe_idle", ">") > 0, "setup: some total must print rounded up");
+        // Whether a total rounds up at 15 digits is chance: add statements until one does.
+        for (int i = 0; roundedTotals("probe_idle", ">") == 0; i += 10) {
+            assertTrue(i < 400, "setup: no total printed rounded up");
+            runDistinctStatements("probe_idle", i, 10);
+        }
 
         for (int poll = 0; poll < 8; poll++) {
             behindPooler.pollOnce();
@@ -150,7 +155,7 @@ class CollectorIT {
     void lastSnapshotHoldsExactTotals_behindAPoolerThatRoundsFloats() throws Exception {
         // On its first polls the reader still gets text; the collector's own extra_float_digits = 3
         // keeps those values exact, so the stored snapshot is a true copy of what was read.
-        runDistinctStatements("probe_exactness", 20);
+        runDistinctStatements("probe_exactness", 0, 20);
         assertTrue(roundedTotals("probe_exactness", "<>") > 0, "setup: some total must print rounded");
 
         new Collector(behindPoolerConfig()).pollOnce();
@@ -158,6 +163,79 @@ class CollectorIT {
         assertEquals(0, count("SELECT count(*) FROM monitoring.last_snapshot l"
                 + " JOIN pg_stat_statements s USING (userid, dbid, queryid, toplevel)"
                 + " WHERE s.query LIKE '%probe_exactness%' AND l.total_exec_time_ms <> s.total_exec_time"));
+    }
+
+    @Test
+    void restartedCollector_continuesFromTheStoredSnapshot_countingEachCallOnce() throws Exception {
+        run("SELECT name AS probe_restart FROM items WHERE id = ?", 2);
+        collector.pollOnce();
+        run("SELECT name AS probe_restart FROM items WHERE id = ?", 5);
+
+        new Collector(Config.fromDatabaseUrl(collectorUrl(), Duration.ofSeconds(15), List.of(UI_ROLE))).pollOnce();
+
+        assertEquals(List.of(5L), callsPerPoll("probe_restart"));
+    }
+
+    @Test
+    void storedSnapshot_equalsWhatWasRead_afterNewChangedIdleAndVanishedStatements() throws Exception {
+        for (int i = 0; i < 4; i++) {
+            run(snapshotProbe(i), 2);
+        }
+        collector.pollOnce();
+        run(snapshotProbe(1), 3); // changed
+        adminExecute("SELECT pg_stat_statements_reset(0, 0, queryid) FROM pg_stat_statements"
+                + " WHERE query = 'SELECT name, id, id, id AS probe_snap FROM items WHERE id = $1'"); // probe 3 vanishes
+        run(snapshotProbe(4), 1); // new
+        collector.pollOnce();
+        collector.pollOnce(); // probes 0 and 2 idle throughout
+
+        assertEquals(0, count("""
+                SELECT count(*) FROM
+                  (SELECT userid, dbid, queryid, toplevel, calls, stats_since FROM pg_stat_statements
+                   WHERE query LIKE '%probe_snap%') s
+                FULL JOIN
+                  (SELECT l.* FROM monitoring.last_snapshot l
+                   JOIN monitoring.statement st USING (userid, dbid, queryid, toplevel)
+                   WHERE st.query LIKE '%probe_snap%') l
+                USING (userid, dbid, queryid, toplevel)
+                WHERE s.calls IS DISTINCT FROM l.calls OR s.stats_since IS DISTINCT FROM l.stats_since"""));
+        assertEquals(4, count("SELECT count(*) FROM monitoring.last_snapshot l JOIN monitoring.statement st"
+                + " USING (userid, dbid, queryid, toplevel) WHERE st.query LIKE '%probe_snap%'"), "0, 1, 2 and 4");
+    }
+
+    @Test
+    void idlePolls_writeNoSnapshotRows() throws Exception {
+        run("SELECT name AS probe_quiet FROM items WHERE id = ?", 2);
+        collector.pollOnce();
+        collector.pollOnce();
+        String before = snapshotRowVersions(); // read as the ignored role, so the read itself is not observed
+
+        for (int poll = 0; poll < 3; poll++) {
+            collector.pollOnce();
+        }
+
+        assertEquals(before, snapshotRowVersions(), "no snapshot row inserted, updated or deleted");
+    }
+
+    @Test
+    void tablesEmptiedWhileRunning_nextPollStartsOverWithACompleteSnapshot() throws Exception {
+        run("SELECT name AS probe_emptied FROM items WHERE id = ?", 2);
+        collector.pollOnce();
+        collector.pollOnce();
+
+        // As DESIGN.md instructs for a change of ignored roles: the statements table is kept.
+        adminExecute("TRUNCATE monitoring.statement_delta, monitoring.poll, monitoring.last_snapshot RESTART IDENTITY");
+        collector.pollOnce();
+
+        assertEquals(1, count("SELECT count(*) FROM monitoring.poll WHERE interval_start IS NULL"), "a first poll");
+        assertEquals(0, count("SELECT count(*) FROM monitoring.statement_delta"));
+        assertEquals(1, count("SELECT count(*) FROM monitoring.last_snapshot l JOIN monitoring.statement st"
+                + " USING (userid, dbid, queryid, toplevel) WHERE st.query LIKE '%probe_emptied%'"),
+                "the idle statement is in the snapshot again");
+
+        run("SELECT name AS probe_emptied FROM items WHERE id = ?", 3);
+        collector.pollOnce();
+        assertEquals(List.of(3L), callsPerPoll("probe_emptied"));
     }
 
     @Test
@@ -179,6 +257,22 @@ class CollectorIT {
 
     // --- helpers ---
 
+    /** Distinct statements: a different column list each, so a different queryid (an alias alone is not). */
+    private static String snapshotProbe(int i) {
+        return "SELECT name" + ", id".repeat(i) + " AS probe_snap FROM items WHERE id = ?";
+    }
+
+    /** Each snapshot row's version (xmin), which changes when the row is written. */
+    private static String snapshotRowVersions() throws SQLException {
+        try (Connection ui = DriverManager.getConnection(POSTGRES.getJdbcUrl(), UI_ROLE, "ui");
+             Statement statement = ui.createStatement();
+             ResultSet rs = statement.executeQuery("SELECT string_agg(queryid || ':' || xmin, ',' ORDER BY queryid, userid)"
+                     + " FROM monitoring.last_snapshot")) {
+            rs.next();
+            return rs.getString(1);
+        }
+    }
+
     /** The collector's connection as Supabase's pooler leaves it: floats printed with 15 digits. */
     private static Config behindPoolerConfig() {
         Config config = Config.fromDatabaseUrl(collectorUrl(), Duration.ofSeconds(15), List.of(UI_ROLE));
@@ -190,8 +284,8 @@ class CollectorIT {
      * Separate pg_stat_statements entries, each run three times. A different column list makes a
      * different statement; a different alias alone would not (it is not part of the queryid).
      */
-    private static void runDistinctStatements(String marker, int count) throws SQLException {
-        for (int i = 0; i < count; i++) {
+    private static void runDistinctStatements(String marker, int from, int count) throws SQLException {
+        for (int i = from; i < from + count; i++) {
             run("SELECT name" + ", id".repeat(i) + " AS " + marker + " FROM items WHERE id = ?", 3);
         }
     }
