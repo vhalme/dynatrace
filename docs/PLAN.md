@@ -8,9 +8,9 @@ Budget: about 4 hours of build, as the brief asks; review and README on top.
 |---|---|---|
 | 0 | Repo set up: brief, design, plan | done |
 | 1 | Supabase project; `node load.js check`, `seed`; verify the facts listed in DESIGN.md §8 on the real server; JDK 21 | done 2026-12-04 |
-| 2 | DESIGN.md updated with what phase 1 found; ADRs for the delta rule, exclusion by role, tables, read functions | open |
-| 3 | `db/monitoring.sql`; collector records, `DeltaCalculator`, unit tests | open |
-| 4 | Reader, store, `Collector`, `Main`; Testcontainers integration test | open |
+| 2 | DESIGN.md updated with what phase 1 found; ADRs for the tables, restart intervals, collector extras | done 2026-12-04 |
+| 3 | `db/monitoring.sql`; collector records, `DeltaCalculator`, unit tests | done 2026-12-04 |
+| 4 | Reader, store, `Collector`, `Main` (PR #1); Testcontainers integration test | done 2026-12-04 |
 | 5 | Read functions and grants; UI: table, detail with charts, states, window selector with auto-refresh | open |
 | 6 | Manual scenarios with `load.js run`, `regress`, `heal`, `reset`; screenshots | open |
 | 7 | README: run, provider, decisions, use cases with verification, AI use (from AI-LOG), next steps | open |
@@ -18,18 +18,18 @@ Budget: about 4 hours of build, as the brief asks; review and README on top.
 
 ## Brief checklist (BRIEF.md)
 
-- [ ] Poll every N s, configurable, default 15 s
-- [ ] Per-interval deltas, not totals
-- [ ] Correct on counter reset (restart, idle suspend, manual reset)
-- [ ] Correct for a statement seen for the first time
-- [ ] Collector's own queries ignored
-- [ ] Results in `monitoring` schema, own table design
+- [x] Poll every N s, configurable, default 15 s
+- [x] Per-interval deltas, not totals
+- [x] Correct on counter reset (restart, idle suspend, manual reset)
+- [x] Correct for a statement seen for the first time
+- [x] Collector's own queries ignored
+- [x] Results in `monitoring` schema, own table design
 - [ ] UI reads `monitoring` (Supabase `supabase-js`, public key from config)
 - [ ] Top queries, last 15 min, sortable by total, mean, calls; long SQL readable
 - [ ] Row click: chart of mean latency and calls per interval
 - [ ] Loading, empty, error states; refresh button
 - [ ] At most one bonus (window selector 5 / 15 / 60 min with auto-refresh)
-- [ ] Tests: normal interval, counter reset, first-seen statement
+- [x] Tests: normal interval, counter reset, first-seen statement
 - [ ] README: 3-5 user stories, each with how it was verified
 - [ ] README: AI tools, what for, one real case where AI was wrong and how it was noticed
 - [ ] README: how to run, provider, decisions and trade-offs (delta, reset, tables), next steps
