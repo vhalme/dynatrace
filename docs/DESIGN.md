@@ -44,7 +44,9 @@ can see (entries with unreadable text are kept). `stats_since` cannot replace th
 invisible during its first run and appears with `stats_since` at its start.
 
 **Known limit.** Changing `IGNORED_ROLES` between runs makes old entries look first-seen.
-Clear `monitoring.last_snapshot` and `monitoring.poll` when changing it.
+Clear the monitoring data when changing it, with
+`TRUNCATE monitoring.statement_delta, monitoring.poll, monitoring.last_snapshot RESTART IDENTITY`:
+the page notices the restarted poll ids and drops what it holds.
 
 Counters diffed: `calls`, `total_exec_time`, `rows`, `shared_blks_hit`, `shared_blks_read`.
 Mean time is never stored; it is `total / calls`. `min`, `max` and `stddev` are since the
@@ -123,26 +125,27 @@ Alternatives considered (no poll table, text on every row, last snapshot in memo
 with deltas at read time, deltas in SQL) and why they were rejected:
 [ADR 0002](adr/0002-monitoring-tables.md).
 
-## 5. Read side — Decided 2026-12-04
+## 5. Read side — Decided 2026-12-04 (local-first, [ADR 0006](adr/0006-read-side-local-first.md))
 
-Three SQL functions, called with `supabase-js` `.schema('monitoring').rpc()`. Why functions in the
-database rather than aggregation in the browser or a backend of our own:
-[ADR 0005](adr/0005-read-side-as-sql-functions.md).
+One SQL function, `monitoring.feed(after)`, called through Supabase's Data API with the
+publishable key. It returns one JSON document: the database's `now`, the time of the last poll,
+and the polls after the cursor within the last hour, with their deltas and the statements they
+refer to. The page holds the last hour itself and derives everything it shows from that copy.
 
-- `top_queries(window_minutes)`: per statement `sum(calls)`, `sum(total)`, mean =
-  `sum(total) / sum(calls)` (never an average of interval means), share of all database time,
-  rows per call, buffers per call (`hit + read`). Only intervals that lie fully inside the
-  window, so the error is at most one poll interval at the window's start. No LIMIT: the
-  browser sorts, so sorting by calls or mean cannot miss a row.
-- `query_series(statement_id, window_minutes)`: polls in the window LEFT JOIN the
-  statement's rows, with the same window rule as `top_queries`. "No calls" is 0 with a NULL mean;
-  "collector was down" is a gap. Each row carries its interval's length, so the chart can show
-  calls per minute.
-- `collector_status()`: last poll time and its age on the database clock.
+- **First load:** `feed()` returns the whole hour (measured: 193 polls, 758 deltas, 55 kB,
+  15 kB compressed). **Refresh:** `feed(after = newest polled_at held)` returns only the new
+  poll (about 3 kB). One request per refresh; none for a window switch, a sort or a row click.
+- **The cursor is the poll time**, passed back exactly as received, so it stays valid if the
+  tables are emptied and ids start again.
+- **The rules live in the browser as pure functions** (`ui/src/derive.ts`), with the same tests
+  the SQL had: mean = total / calls (never a mean of interval means); only intervals that lie
+  fully inside the window; a statement that did not run is 0, a poll without an interval is a gap;
+  calls are shown per minute, because an interval is longer after a failed poll.
+- **The database clock decides** windows and staleness; the browser only counts the seconds
+  since its last fetch.
 
-EXECUTE is granted to `anon, authenticated` explicitly (in `db/monitoring.sql`, only where those
-roles exist). Tested in `ReadFunctionsIT`: mean is total over calls, the window counts only
-intervals inside it, shares add up to one, and the series shows a gap and a zero apart.
+Limit: the payload grows with the number of different statements active per interval. Fine to a
+few hundred; beyond that the server must aggregate and bound the data (ADR 0006).
 
 ## 6. Collector — Decided 2026-12-04
 
@@ -167,26 +170,37 @@ moment is safe. Extras removed and kept, and why: [ADR 0004](adr/0004-collector-
 
 ## 7. UI — Decided 2026-12-04
 
-React + TypeScript + Vite, `supabase-js`, TanStack Query, Recharts. One page, for an on-call
-engineer at 3 AM.
+React + TypeScript + Vite, `@supabase/postgrest-js`, TanStack Query, our own SVG chart. One page,
+for an on-call engineer at 3 AM. Built for responsiveness: after the first load no interaction
+waits for the network (§5).
+
+| File (`ui/src`) | Job |
+|---|---|
+| `api.ts` | the one call, `feed` |
+| `store.ts` | `merge(store, feed)`: the last hour, held in the browser; pure |
+| `derive.ts` | `topQueries`, `series`: the page's numbers, pure functions of the store |
+| `App.tsx` | one query that fetches and merges; window, sort and selection are local state |
+| `TopQueriesTable.tsx`, `QueryDetail.tsx` | the table and the selected query |
+| `Chart.tsx`, `chartGeometry.ts` | a line or bar chart as plain SVG; one slot per poll, so charts align |
+| `CollectorStatus.tsx` | the age of the data, counting every second; the only part on a timer |
 
 - **Header:** window selector 5 / 15 / 60 min (default 15), auto-refresh toggle, refresh
-  button, "last collected 12 s ago", and a warning when the collector has not reported for
-  more than a minute. Stale data that looks fresh is the worst state a monitor can be in.
+  button, "last collected 12 s ago", counting every second. Over a minute it becomes a warning
+  that names the cause: the collector has not reported, or the page has not refreshed (auto-refresh
+  off, or the network failing). Stale data that looks fresh is the worst state a monitor can be in.
 - **Top queries table:** SQL (monospace, wrapped, clamped to three lines), total time with its
-  share of database time, calls, mean, rows per call, buffers per call. Sortable by total
+  share of database time, calls, mean, rows per call, blocks per call. Sortable by total
   (default), mean and calls; header buttons with `aria-sort`; rows reachable by keyboard.
-  Many buffers for few rows is the missing-index signal (`load.js regress` shows it).
-- **Row click:** the full SQL and two stacked charts on one time axis: mean latency (line) and
-  calls per minute in each interval (bars). Two panels, not a dual axis. Per minute rather than
-  per interval: an interval is longer after a failed poll, and its raw count would look like a
-  burst of calls; with every interval at 15 s the two are the same picture.
-- **States:** loading, error with the message and a retry, empty with the reason (no activity
-  in the window, or the collector is not reporting).
+  Many blocks for few rows is the missing-index signal (`load.js regress` shows it).
+- **Row click:** the row expands in place: its SQL is shown in full, and under it two stacked
+  charts over the same polls, mean latency (line) and calls per minute in each interval (bars);
+  hovering one shows the value in both. A second click closes it.
+- **States:** loading, an error line with a retry (the table stays if data is already held),
+  empty with the reason (no activity in the window, or the collector is not reporting).
 - **Bonus (one):** the window selector with auto-refresh.
 
-Tests: Vitest for the pure functions (sorting, formatting). No component test; that would be
-a second bonus.
+Tests: Vitest for the pure functions (derive, store, chart geometry, sorting, formatting). No
+component test; that would be a second bonus.
 
 ## 8. Verified on the real server — 2026-12-04
 
@@ -206,10 +220,10 @@ anon key; legacy anon keys are retired in 2027):
 | Fact | Result |
 |---|---|
 | Exposing `monitoring` | Data API settings, "Exposed schemas"; the first save did not stick, check it after saving |
-| The three functions | callable as `anon` (`POST /rest/v1/rpc/<name>` with `Content-Profile: monitoring`) |
+| `monitoring.feed` | callable as `anon` (`POST /rest/v1/rpc/feed` with `Content-Profile: monitoring`): first load 55 kB (15 kB compressed), a refresh about 3 kB |
 | Writes as `anon` | refused: `permission denied for table poll` |
 | The shop's tables | readable by `anon` by grant, but Supabase enabled row-level security on them without policies, so `anon` sees no rows |
-| Max rows | the Data API returns at most 1000 rows per call; `top_queries` returns one row per active statement, far fewer here |
+| Max rows | the Data API returns at most 1000 rows per call; `feed` returns one JSON document, so the limit does not apply |
 | Floats through the pooler | Supavisor drops pgjdbc's `extra_float_digits` request, so the session prints floats rounded to 15 digits, while pgjdbc reads its reused queries in exact binary after five executions. Idle statements then looked as if their total time went down, and were counted again in full every poll. Fixed twice over: the restart guard compares whole numbers only, and the collector sets `extra_float_digits = 3` itself. `CollectorIT` reproduces the pooler with `-c extra_float_digits=0`. |
 
 ## 9. Left out on purpose

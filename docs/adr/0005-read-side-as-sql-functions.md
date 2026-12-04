@@ -1,6 +1,7 @@
 # 0005 Read side: SQL functions in the database, called through the Data API
 
-Status: accepted, 2026-12-04
+Status: superseded by [ADR 0006](0006-read-side-local-first.md), 2026-12-04. Kept for the
+reasoning: it describes the server-aggregated design and why it scales further.
 
 ## Context
 

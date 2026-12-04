@@ -60,8 +60,9 @@ flaws are the test data.
 - **Collector:** Java 21, plain Java (no framework), pgjdbc, a poll-and-sleep loop on the main
   thread, Maven wrapper; JUnit 5, Testcontainers (`postgres:17` with
   `shared_preload_libraries=pg_stat_statements`).
-- **UI:** React + TypeScript + Vite, `supabase-js` `.rpc()` against the `monitoring` schema,
-  TanStack Query, Recharts; Vitest for pure functions.
+- **UI:** React + TypeScript + Vite, local-first (ADR 0006): one `feed` call through
+  `@supabase/postgrest-js`, the last hour held in the browser, pure derivations, TanStack Query,
+  our own SVG chart; Vitest for the pure functions.
 - **Database:** Supabase free tier (session pooler), one SQL file `db/monitoring.sql`.
 
 ## Context system — how knowledge reaches a session

@@ -1,0 +1,242 @@
+/* Spacing in steps of 4 px (4, 8, 12, 16, 24, 32); three text sizes besides the headings. */
+:root {
+  font-family: system-ui, sans-serif;
+  font-size: 15px;
+  line-height: 1.4;
+  color: #1d1d1f;
+  background: #fff;
+  --muted: #5f6368;
+  --line: #dadce0;
+  --accent: #1a56db;
+  --small: 0.8rem;
+  --cell: 12px; /* horizontal padding of a table cell; the detail under a row lines up with it */
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 24px 32px 64px;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 24px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+h1 {
+  font-size: 1.35rem;
+  line-height: 1.2;
+  margin: 0;
+}
+
+h2 {
+  font-size: 1.05rem;
+  margin: 24px 0 8px;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+/* Form controls in the page's own type, so the header reads as one line. */
+.controls select,
+.controls button,
+.error button {
+  font: inherit;
+}
+
+.controls input {
+  margin: 0 4px 0 0;
+  vertical-align: -1px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+/* Directly under the header's line, at its right end, where the controls are. */
+.status {
+  margin: 8px 0 0;
+  font-size: var(--small);
+  text-align: right;
+}
+
+.warning,
+.error {
+  margin: 12px 0 0;
+  padding: 8px var(--cell);
+  border-radius: 4px;
+}
+
+.warning {
+  background: #fff4e5;
+  border: 1px solid #f0a020;
+}
+
+.error {
+  background: #fdecea;
+  border: 1px solid #d93025;
+}
+
+/* Fixed layout and equal-width digits: columns do not move when the numbers refresh. */
+table.queries {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Whole pixels: a fractional column width leaves faint seams in a row's background. */
+.queries th:not(:first-child) {
+  width: 104px;
+}
+
+.queries th,
+.queries td {
+  padding: 8px var(--cell);
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: baseline; /* the SQL's first line and the numbers share a baseline */
+}
+
+.queries th {
+  padding-top: 4px;
+  font-size: var(--small);
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.queries .num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.queries tbody tr {
+  cursor: pointer;
+}
+
+.queries tbody tr:hover,
+.queries tbody tr:focus-visible {
+  background: #f1f5ff;
+  outline: none;
+}
+
+.queries tbody tr.selected {
+  background: #e3ecff;
+}
+
+/* Long SQL stays readable: its own line breaks and indentation are folded, and at most three
+   lines show in the table. */
+.queries .sql code {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.queries .role,
+.queries .share {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: var(--small);
+}
+
+button.sort {
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+button.sort.active {
+  color: var(--accent);
+}
+
+/* The selected row shows its whole SQL as written, and its charts open right under it. */
+.queries tr.selected .sql code {
+  display: block;
+  white-space: pre-wrap;
+}
+
+.queries tbody tr.detail,
+.queries tbody tr.detail:hover {
+  background: #f8faff;
+  cursor: default;
+}
+
+.queries tr.detail td {
+  padding: 4px var(--cell) 16px;
+}
+
+.chart {
+  margin: 12px 0 0;
+}
+
+.chart figcaption {
+  margin-bottom: 8px;
+  font-size: var(--small);
+  font-weight: 600;
+}
+
+.chart figcaption .muted {
+  font-weight: 400;
+}
+
+.chart svg {
+  display: block;
+  width: 100%;
+  height: 120px;
+  border-bottom: 1px solid var(--line);
+  overflow: visible; /* the line's thickness at the very top is not cut off */
+  touch-action: none;
+}
+
+/* The drawing is stretched to the width; the stroke keeps its thickness. */
+.chart .line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart .bar {
+  fill: #7da2e8;
+}
+
+.chart .cursor {
+  fill: #e3ecff;
+}
+
+.chart .axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: var(--small);
+}
+
+.detail p {
+  margin: 12px 0 0;
+  font-size: var(--small);
+}

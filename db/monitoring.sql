@@ -67,93 +67,52 @@ GRANT USAGE ON SCHEMA monitoring TO mdm_collector;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA monitoring TO mdm_collector;
 
 -- ---------------------------------------------------------------------------------------------
--- Read side (DESIGN.md §5): what the page calls through Supabase's Data API with the public key.
--- Times are taken from the database clock (now()), never the browser's.
--- Each function is dropped first: CREATE OR REPLACE cannot change a function's returned columns,
--- so adding a column and running this file again would otherwise fail.
-
--- One row per statement with activity in the last window_minutes, for the top-queries table.
--- Only polls whose whole interval lies in the window count, so the window can miss at most one
--- poll interval at its start, and never counts activity from before it. No LIMIT: the page sorts
--- by total, mean or calls, and a LIMIT chosen for one order would hide rows of another.
-DROP FUNCTION IF EXISTS monitoring.top_queries(int);
-CREATE FUNCTION monitoring.top_queries(window_minutes int DEFAULT 15)
-RETURNS TABLE (
-  statement_id       bigint,
-  role_name          text,
-  query              text,
-  calls              bigint,
-  total_exec_time_ms double precision,
-  mean_exec_time_ms  double precision,  -- total / calls over the window, never a mean of means
-  share_of_total     double precision,  -- this statement's part of all database time in the window
-  rows_per_call      double precision,
-  buffers_per_call   double precision   -- shared blocks hit + read: the "work" per call
-)
+-- Read side (DESIGN.md §5, ADR 0006): the one function the page calls, through Supabase's Data
+-- API with the publishable key. The page keeps the last hour of deltas itself and derives its
+-- table and charts from them; this function hands it that hour once, and afterwards only the
+-- polls it does not have yet.
+--
+-- after: the polled_at of the newest poll the page holds (NULL on first load). A time, not a poll
+-- id, so the cursor stays valid if the tables are emptied and ids start again.
+-- One JSON document, so the Data API's row limit does not apply. now and last_poll_at come from
+-- the database clock: the page never uses the browser's clock for windows or staleness.
+-- Dropped first: CREATE OR REPLACE cannot change what a function returns.
+DROP FUNCTION IF EXISTS monitoring.feed(timestamptz);
+CREATE FUNCTION monitoring.feed(after timestamptz DEFAULT NULL)
+RETURNS jsonb
 LANGUAGE sql STABLE AS $$
-  WITH per_statement AS (
-    SELECT d.statement_id,
-           sum(d.calls)                                AS calls,
-           sum(d.total_exec_time_ms)                   AS total,
-           sum(d.rows)                                 AS rows,
-           sum(d.shared_blks_hit + d.shared_blks_read) AS buffers
+  WITH new_polls AS (
+    SELECT p.id, p.polled_at,
+           extract(epoch FROM p.polled_at - p.interval_start)::double precision AS interval_seconds  -- NULL: a gap
+    FROM monitoring.poll p
+    WHERE p.polled_at > greatest(coalesce(after, '-infinity'), now() - interval '60 minutes')
+  ), new_deltas AS (
+    SELECT d.poll_id, d.statement_id, d.calls, d.total_exec_time_ms, d.rows,
+           d.shared_blks_hit + d.shared_blks_read AS buffers
     FROM monitoring.statement_delta d
-    JOIN monitoring.poll p ON p.id = d.poll_id
-    WHERE p.interval_start >= now() - make_interval(mins => window_minutes)
-    GROUP BY d.statement_id
+    JOIN new_polls p ON p.id = d.poll_id
   )
-  SELECT s.id, s.role_name, s.query, ps.calls, ps.total,
-         ps.total / ps.calls,
-         ps.total / nullif(sum(ps.total) OVER (), 0),
-         ps.rows::double precision / ps.calls,
-         ps.buffers::double precision / ps.calls
-  FROM per_statement ps
-  JOIN monitoring.statement s ON s.id = ps.statement_id
-  ORDER BY ps.total DESC
+  SELECT jsonb_build_object(
+    'now', now(),
+    'last_poll_at', (SELECT max(polled_at) FROM monitoring.poll),
+    'polls', coalesce((SELECT jsonb_agg(jsonb_build_object(
+                 'id', id, 'polled_at', polled_at, 'interval_seconds', interval_seconds) ORDER BY polled_at)
+               FROM new_polls), '[]'),
+    -- Rows as arrays, not objects: the same data in a third of the bytes.
+    'deltas', coalesce((SELECT jsonb_agg(jsonb_build_array(
+                 poll_id, statement_id, calls, total_exec_time_ms, rows, buffers) ORDER BY poll_id, statement_id)
+               FROM new_deltas), '[]'),
+    'statements', coalesce((SELECT jsonb_agg(jsonb_build_object(
+                 'id', s.id, 'role_name', s.role_name, 'query', s.query))
+               FROM monitoring.statement s
+               WHERE s.id IN (SELECT statement_id FROM new_deltas)), '[]'))
 $$;
 
--- One row per poll in the window for one statement, for its chart.
--- calls 0 and mean NULL: the collector looked and the statement did not run.
--- calls NULL: no interval to report (first poll, or the first after the collector was down),
--- so the chart shows a gap instead of a zero.
--- interval_seconds: usually the poll interval, longer after a failed poll. The chart divides by
--- it, so a longer interval does not look like a burst of calls.
--- The window is the same as top_queries': intervals that start inside it (or, for a gap, polls).
-DROP FUNCTION IF EXISTS monitoring.query_series(bigint, int);
-CREATE FUNCTION monitoring.query_series(statement_id bigint, window_minutes int DEFAULT 15)
-RETURNS TABLE (
-  polled_at          timestamptz,
-  interval_seconds   double precision,
-  calls              bigint,
-  mean_exec_time_ms  double precision
-)
-LANGUAGE sql STABLE AS $$
-  SELECT p.polled_at,
-         extract(epoch FROM p.polled_at - p.interval_start),
-         CASE WHEN p.interval_start IS NULL THEN NULL ELSE coalesce(d.calls, 0) END,
-         d.total_exec_time_ms / d.calls
-  FROM monitoring.poll p
-  LEFT JOIN monitoring.statement_delta d
-         ON d.poll_id = p.id AND d.statement_id = query_series.statement_id
-  WHERE coalesce(p.interval_start, p.polled_at) >= now() - make_interval(mins => window_minutes)
-  ORDER BY p.polled_at
-$$;
-
--- When the collector last stored a poll, and how long ago on the database clock: the page warns
--- when the data is stale instead of showing old numbers as current.
-DROP FUNCTION IF EXISTS monitoring.collector_status();
-CREATE FUNCTION monitoring.collector_status()
-RETURNS TABLE (last_poll_at timestamptz, seconds_since_last_poll double precision)
-LANGUAGE sql STABLE AS $$
-  SELECT max(polled_at), extract(epoch FROM now() - max(polled_at))
-  FROM monitoring.poll
-$$;
-
--- On Supabase the page runs as anon (public key). Plain PostgreSQL, as in the tests, has no such
--- roles. Reading the tables is granted by the brief's supabase-expose-monitoring.sql.
+-- On Supabase the page runs as anon (publishable key). Plain PostgreSQL, as in the tests, has no
+-- such roles. Reading the tables is granted by the brief's supabase-expose-monitoring.sql.
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-    GRANT EXECUTE ON FUNCTION monitoring.top_queries(int), monitoring.query_series(bigint, int),
-                              monitoring.collector_status() TO anon, authenticated;
+    GRANT EXECUTE ON FUNCTION monitoring.feed(timestamptz) TO anon, authenticated;
   END IF;
 END $$;
