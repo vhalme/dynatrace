@@ -58,9 +58,7 @@ class CollectorIT {
             statement.execute("TRUNCATE monitoring.statement_delta, monitoring.poll, monitoring.statement, monitoring.last_snapshot");
             statement.execute("SELECT pg_stat_statements_reset()");
         }
-        String url = "postgresql://mdm_collector:collector@" + POSTGRES.getHost() + ":" + POSTGRES.getFirstMappedPort()
-                + "/" + POSTGRES.getDatabaseName();
-        collector = new Collector(Config.fromDatabaseUrl(url, Duration.ofSeconds(15), List.of(UI_ROLE)));
+        collector = new Collector(Config.fromDatabaseUrl(collectorUrl(), Duration.ofSeconds(15), List.of(UI_ROLE)));
     }
 
     @Test
@@ -130,6 +128,27 @@ class CollectorIT {
     }
 
     @Test
+    void idleStatements_overManyPolls_areNeverCountedAgain_behindAPoolerThatRoundsFloats() throws Exception {
+        // Supabase's pooler drops pgjdbc's float setting: the session prints floats rounded to 15
+        // digits (extra_float_digits 0), while results switch to exact binary after five executions
+        // of the reader's query. An idle statement then looked as if its total time went down.
+        Config pooled = Config.fromDatabaseUrl(collectorUrl(), Duration.ofSeconds(15), List.of(UI_ROLE));
+        pooled.connectionProperties().setProperty("options", "-c extra_float_digits=0");
+        Collector behindPooler = new Collector(pooled);
+        for (int i = 0; i < 10; i++) {
+            // Ten statements with their own total times: each has about even odds of rounding up.
+            run("SELECT name AS probe_idle_" + i + " FROM items WHERE id = ?", 3);
+        }
+
+        for (int poll = 0; poll < 8; poll++) {
+            behindPooler.pollOnce();
+        }
+
+        assertEquals(0, callsOf("probe_idle_"), "they ran before the first poll and never again");
+        assertEquals(0, count("SELECT count(*) FROM monitoring.statement_delta WHERE counters_restarted"));
+    }
+
+    @Test
     void droppedConnection_failsOnePoll_thenReconnects_withNothingLostOrCountedTwice() throws Exception {
         run("SELECT name AS probe_drop FROM items WHERE id = ?", 3);
         collector.pollOnce();
@@ -147,6 +166,11 @@ class CollectorIT {
     }
 
     // --- helpers ---
+
+    private static String collectorUrl() {
+        return "postgresql://mdm_collector:collector@" + POSTGRES.getHost() + ":" + POSTGRES.getFirstMappedPort()
+                + "/" + POSTGRES.getDatabaseName();
+    }
 
     private static Connection admin() throws SQLException {
         return DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());

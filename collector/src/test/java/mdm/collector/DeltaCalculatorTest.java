@@ -107,6 +107,19 @@ class DeltaCalculatorTest {
     }
 
     @Test
+    void totalTimeReadBackSlightlyLower_isNotARestart() {
+        // The same total, once printed as text rounded to 15 digits and once read exactly in binary.
+        var snapshot = reading(ORDERS_BY_CUSTOMER, CREATED, counters(30, 1.776041, 0, 0, 0));
+        var unchanged = reading(ORDERS_BY_CUSTOMER, CREATED, counters(30, 1.7760409999999998, 0, 0, 0));
+        var oneMoreCall = reading(ORDERS_BY_CUSTOMER, CREATED, counters(31, 2.2760409999999998, 0, 0, 0));
+
+        assertTrue(diff(T0, T1, List.of(snapshot), List.of(unchanged)).isEmpty(), "idle: nothing to store");
+        var delta = single(diff(T0, T1, List.of(snapshot), List.of(oneMoreCall)));
+        assertEquals(1, delta.delta().calls());
+        assertFalse(delta.countersRestarted());
+    }
+
+    @Test
     void resetWithNoCallsSince_storesNothing() {
         var before = reading(ORDERS_BY_CUSTOMER, CREATED, counters(200, 100.0, 0, 0, 0));
         var resetIdle = reading(ORDERS_BY_CUSTOMER, T0.plusSeconds(3), counters(0, 0, 0, 0, 0));

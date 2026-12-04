@@ -3,6 +3,7 @@ package mdm.collector;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -70,6 +71,11 @@ public final class Collector {
         if (connection == null) {
             connection = DriverManager.getConnection(config.jdbcUrl(), config.connectionProperties());
             connection.setAutoCommit(false);
+            // Floats exactly, also as text. pgjdbc asks for this when it connects, but Supabase's pooler
+            // drops the request: total time then reads back rounded from the last snapshot.
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("SET extra_float_digits = 3");
+            }
             reader = StatStatementsReader.create(connection);
             connection.commit();
         }
