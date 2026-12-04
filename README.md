@@ -25,11 +25,19 @@ integration tests.
    1. [`db/collector-role.sql`](db/collector-role.sql): the collector's own role. Replace
       `CHANGE-ME` with a password first.
    2. [`db/monitoring.sql`](db/monitoring.sql): the tables and the one function the UI calls.
-   3. The brief's `db/supabase-expose-monitoring.sql`, then add `monitoring` to "Exposed schemas"
-      in the Data API settings. Check that the setting stuck after saving.
+   3. `db/supabase-expose-monitoring.sql` from the [brief's repository](https://github.com/maayanosh/mini-database-monitor-assignment), then add
+      `monitoring` to "Exposed schemas" in the Data API settings. Check that the setting stuck
+      after saving.
 2. **Config.** `cp .env.example .env` and fill it in. `DATABASE_URL` is the collector role's
    session-pooler URL (user `mdm_collector.<project-ref>`). The UI only gets the `VITE_` values.
-3. **Workload.** From the brief's repository: `node load.js seed`, then `node load.js run`.
+3. **Workload.** From `load/` in the [brief's repository](https://github.com/maayanosh/mini-database-monitor-assignment), with the admin connection string,
+   not the collector's:
+   ```bash
+   npm install
+   set -a && . /path/to/this/repo/.env && set +a
+   DATABASE_URL="$ADMIN_DATABASE_URL" node load.js seed
+   DATABASE_URL="$ADMIN_DATABASE_URL" node load.js run
+   ```
 4. **Collector.**
    ```bash
    cd collector
