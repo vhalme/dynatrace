@@ -3,10 +3,11 @@
   "project": "mini-database-monitor",
   "store": false,
   "entities": [
-    "snapshot",
+    "poll",
     "statement",
-    "statement_interval",
-    "baseline",
+    "statement_delta",
+    "last_snapshot",
+    "reading",
     "delta"
   ]
 }

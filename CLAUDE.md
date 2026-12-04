@@ -38,6 +38,9 @@ flaws are the test data.
 - **Tests for the things that are easy to get wrong** (brief §3): the delta function as a pure
   unit with one named case per rule, plus one integration test against a real PostgreSQL with
   `pg_stat_statements` (Testcontainers) that performs a real reset.
+- **Review before merge: `/pr-review`.** An independent `pr-reviewer` agent reviews the PR, then
+  the main agent checks every finding (running what depends on PostgreSQL) before anything is
+  changed. Traps learned go into `.claude/knowledge/pr-reviewer.md`.
 - **AI-LOG.md is genuine only.** Record an AI mistake when it actually happens (what was
   wrong, how it was noticed, what fixed it). Never invent or stage one.
 
