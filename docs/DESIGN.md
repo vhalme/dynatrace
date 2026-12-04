@@ -15,7 +15,7 @@ Only entries of the current database are read. For each entry at each poll:
 | Previous poll older than 10 poll intervals (collector was down) | none; store the last snapshot only | the total would be right but would land in one interval and show as a spike; the chart shows a gap instead |
 | No last-snapshot row for this entry | `current` | the entry was created after the previous poll, so all of it happened in this interval |
 | `stats_since` differs from the last snapshot's | `current`, flagged `counters_restarted` | the entry was reset or re-created; exact, also when the counter has already grown past its old value |
-| Any counter lower than in the last snapshot | `current`, flagged | guard, and the only signal on PG 14-16 |
+| Any whole-number counter lower than in the last snapshot | `current`, flagged | guard, and the only signal on PG 14-16; total time is a float and is left out (§8) |
 | Otherwise | `current - last snapshot` | normal interval |
 | Last-snapshot row with no current entry | none; the row is dropped | evicted or reset and not run since |
 
@@ -210,6 +210,7 @@ anon key; legacy anon keys are retired in 2027):
 | Writes as `anon` | refused: `permission denied for table poll` |
 | The shop's tables | readable by `anon` by grant, but Supabase enabled row-level security on them without policies, so `anon` sees no rows |
 | Max rows | the Data API returns at most 1000 rows per call; `top_queries` returns one row per active statement, far fewer here |
+| Floats through the pooler | Supavisor drops pgjdbc's `extra_float_digits` request, so the session prints floats rounded to 15 digits, while pgjdbc reads its reused queries in exact binary after five executions. Idle statements then looked as if their total time went down, and were counted again in full every poll. Fixed twice over: the restart guard compares whole numbers only, and the collector sets `extra_float_digits = 3` itself. `CollectorIT` reproduces the pooler with `-c extra_float_digits=0`. |
 
 ## 9. Left out on purpose
 

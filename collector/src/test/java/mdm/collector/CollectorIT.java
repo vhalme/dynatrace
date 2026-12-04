@@ -14,6 +14,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeAll;
@@ -58,9 +59,7 @@ class CollectorIT {
             statement.execute("TRUNCATE monitoring.statement_delta, monitoring.poll, monitoring.statement, monitoring.last_snapshot");
             statement.execute("SELECT pg_stat_statements_reset()");
         }
-        String url = "postgresql://mdm_collector:collector@" + POSTGRES.getHost() + ":" + POSTGRES.getFirstMappedPort()
-                + "/" + POSTGRES.getDatabaseName();
-        collector = new Collector(Config.fromDatabaseUrl(url, Duration.ofSeconds(15), List.of(UI_ROLE)));
+        collector = new Collector(Config.fromDatabaseUrl(collectorUrl(), Duration.ofSeconds(15), List.of(UI_ROLE)));
     }
 
     @Test
@@ -130,6 +129,38 @@ class CollectorIT {
     }
 
     @Test
+    void idleStatements_overManyPolls_areNeverCountedAgain_behindAPoolerThatRoundsFloats() throws Exception {
+        // Supabase's pooler drops pgjdbc's float setting: the session prints floats rounded to 15
+        // digits (extra_float_digits 0), while results switch to exact binary after five executions
+        // of the reader's query. An idle statement whose total rounds up then looked as if its total
+        // time went down.
+        Collector behindPooler = new Collector(behindPoolerConfig());
+        runDistinctStatements("probe_idle", 20);
+        assertTrue(roundedTotals("probe_idle", ">") > 0, "setup: some total must print rounded up");
+
+        for (int poll = 0; poll < 8; poll++) {
+            behindPooler.pollOnce();
+        }
+
+        assertEquals(0, callsOf("probe_idle"), "they ran before the first poll and never again");
+        assertEquals(0, count("SELECT count(*) FROM monitoring.statement_delta WHERE counters_restarted"));
+    }
+
+    @Test
+    void lastSnapshotHoldsExactTotals_behindAPoolerThatRoundsFloats() throws Exception {
+        // On its first polls the reader still gets text; the collector's own extra_float_digits = 3
+        // keeps those values exact, so the stored snapshot is a true copy of what was read.
+        runDistinctStatements("probe_exactness", 20);
+        assertTrue(roundedTotals("probe_exactness", "<>") > 0, "setup: some total must print rounded");
+
+        new Collector(behindPoolerConfig()).pollOnce();
+
+        assertEquals(0, count("SELECT count(*) FROM monitoring.last_snapshot l"
+                + " JOIN pg_stat_statements s USING (userid, dbid, queryid, toplevel)"
+                + " WHERE s.query LIKE '%probe_exactness%' AND l.total_exec_time_ms <> s.total_exec_time"));
+    }
+
+    @Test
     void droppedConnection_failsOnePoll_thenReconnects_withNothingLostOrCountedTwice() throws Exception {
         run("SELECT name AS probe_drop FROM items WHERE id = ?", 3);
         collector.pollOnce();
@@ -147,6 +178,43 @@ class CollectorIT {
     }
 
     // --- helpers ---
+
+    /** The collector's connection as Supabase's pooler leaves it: floats printed with 15 digits. */
+    private static Config behindPoolerConfig() {
+        Config config = Config.fromDatabaseUrl(collectorUrl(), Duration.ofSeconds(15), List.of(UI_ROLE));
+        config.connectionProperties().setProperty("options", "-c extra_float_digits=0");
+        return config;
+    }
+
+    /**
+     * Separate pg_stat_statements entries, each run three times. A different column list makes a
+     * different statement; a different alias alone would not (it is not part of the queryid).
+     */
+    private static void runDistinctStatements(String marker, int count) throws SQLException {
+        for (int i = 0; i < count; i++) {
+            run("SELECT name" + ", id".repeat(i) + " AS " + marker + " FROM items WHERE id = ?", 3);
+        }
+    }
+
+    /** How many of the marker's totals differ ({@code <>}) or round up ({@code >}) when printed with 15 digits. */
+    private static long roundedTotals(String marker, String comparison) throws SQLException {
+        Properties properties = new Properties();
+        properties.setProperty("user", POSTGRES.getUsername());
+        properties.setProperty("password", POSTGRES.getPassword());
+        properties.setProperty("options", "-c extra_float_digits=0");
+        try (Connection rounded = DriverManager.getConnection(POSTGRES.getJdbcUrl(), properties);
+             Statement statement = rounded.createStatement();
+             ResultSet rs = statement.executeQuery("SELECT count(*) FROM pg_stat_statements WHERE query LIKE '%"
+                     + marker + "%' AND total_exec_time::text::float8 " + comparison + " total_exec_time")) {
+            rs.next();
+            return rs.getLong(1);
+        }
+    }
+
+    private static String collectorUrl() {
+        return "postgresql://mdm_collector:collector@" + POSTGRES.getHost() + ":" + POSTGRES.getFirstMappedPort()
+                + "/" + POSTGRES.getDatabaseName();
+    }
 
     private static Connection admin() throws SQLException {
         return DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());

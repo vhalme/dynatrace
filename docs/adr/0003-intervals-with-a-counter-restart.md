@@ -43,5 +43,5 @@ Store the new entry's counters as the interval's delta, and mark the row with
 ## Consequences
 
 - The README states the limitation: the interval with a restart is a lower bound.
-- Restart detection stays in `DeltaCalculator` (`stats_since` moved, or a counter went down), with
+- Restart detection stays in `DeltaCalculator` (`stats_since` moved, or a whole-number counter went down), with
   a test for each signal that also asserts the flag.
