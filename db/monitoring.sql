@@ -3,14 +3,14 @@
 
 CREATE SCHEMA IF NOT EXISTS monitoring;
 
--- One row per successful poll.
-CREATE TABLE IF NOT EXISTS monitoring.snapshot (
+-- One row per successful poll: when the collector looked.
+CREATE TABLE IF NOT EXISTS monitoring.poll (
   id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  captured_at    timestamptz NOT NULL UNIQUE,
-  -- The previous poll's time: the interval this snapshot's rows cover.
+  polled_at      timestamptz NOT NULL UNIQUE,
+  -- The previous poll's time: the window this poll's deltas cover.
   -- NULL when no deltas were stored (first poll, or the first after a long gap).
   interval_start timestamptz,
-  CHECK (interval_start < captured_at)
+  CHECK (interval_start < polled_at)
 );
 
 -- One row per pg_stat_statements entry ever seen. The SQL text is stored once, here.
@@ -26,10 +26,10 @@ CREATE TABLE IF NOT EXISTS monitoring.statement (
   UNIQUE (userid, dbid, queryid, toplevel)
 );
 
--- What one statement did between two polls. Only statements that were called.
+-- What one statement did between the previous poll and this one. Only statements that were called.
 -- The checks make the database refuse an impossible delta instead of storing it.
-CREATE TABLE IF NOT EXISTS monitoring.statement_interval (
-  snapshot_id        bigint           NOT NULL REFERENCES monitoring.snapshot (id) ON DELETE CASCADE,
+CREATE TABLE IF NOT EXISTS monitoring.statement_delta (
+  poll_id            bigint           NOT NULL REFERENCES monitoring.poll (id) ON DELETE CASCADE,
   statement_id       bigint           NOT NULL REFERENCES monitoring.statement (id),
   calls              bigint           NOT NULL CHECK (calls > 0),
   total_exec_time_ms double precision NOT NULL CHECK (total_exec_time_ms >= 0),
@@ -38,16 +38,17 @@ CREATE TABLE IF NOT EXISTS monitoring.statement_interval (
   shared_blks_read   bigint           NOT NULL CHECK (shared_blks_read >= 0),
   -- Reset or re-created inside the interval: a lower bound, activity before the reset is lost.
   counters_restarted boolean          NOT NULL,
-  PRIMARY KEY (snapshot_id, statement_id)
+  PRIMARY KEY (poll_id, statement_id)
 );
 
--- The chart reads one statement's intervals.
-CREATE INDEX IF NOT EXISTS statement_interval_by_statement
-  ON monitoring.statement_interval (statement_id, snapshot_id);
+-- The chart reads one statement's deltas.
+CREATE INDEX IF NOT EXISTS statement_delta_by_statement
+  ON monitoring.statement_delta (statement_id, poll_id);
 
--- The collector's working state: the raw cumulative counters at the last poll, the source of
--- the next diff. Replaced in the same transaction as the intervals are written.
-CREATE TABLE IF NOT EXISTS monitoring.baseline (
+-- The readings of pg_stat_statements at the last poll: raw cumulative counters, one row per
+-- entry. The next poll subtracts them from its own readings. Replaced in the same transaction as
+-- the deltas are written.
+CREATE TABLE IF NOT EXISTS monitoring.last_snapshot (
   userid             oid              NOT NULL,
   dbid               oid              NOT NULL,
   queryid            bigint           NOT NULL,

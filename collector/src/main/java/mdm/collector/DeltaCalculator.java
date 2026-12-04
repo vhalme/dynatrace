@@ -18,7 +18,7 @@ public final class DeltaCalculator {
 
     /**
      * @param maxInterval a longer gap since the previous poll (the collector was down) produces
-     *                    no deltas, only a new baseline: its totals would land in one interval
+     *                    no deltas, only a new last snapshot: its totals would land in one interval
      *                    and show as a spike
      */
     public DeltaCalculator(Duration maxInterval) {
@@ -26,20 +26,20 @@ public final class DeltaCalculator {
     }
 
     /**
-     * @param previousPollAt when the baseline was read; null if there was no previous poll
+     * @param previousPollAt when the last snapshot was read; null if there was no previous poll
      * @param now            when {@code current} was read
-     * @param baseline       readings from the previous poll, by key
+     * @param lastSnapshot   readings from the previous poll, by key
      * @param current        readings from this poll
      * @return one delta per entry that was called in the interval
      */
     public List<StatementDelta> diff(Instant previousPollAt, Instant now,
-                                     Map<StatementKey, Reading> baseline, Collection<Reading> current) {
+                                     Map<StatementKey, Reading> lastSnapshot, Collection<Reading> current) {
         if (previousPollAt == null || Duration.between(previousPollAt, now).compareTo(maxInterval) > 0) {
             return List.of();
         }
         List<StatementDelta> deltas = new ArrayList<>();
         for (Reading reading : current) {
-            StatementDelta delta = deltaOf(reading, baseline.get(reading.key()));
+            StatementDelta delta = deltaOf(reading, lastSnapshot.get(reading.key()));
             if (delta.delta().calls() > 0) {
                 deltas.add(delta);
             }

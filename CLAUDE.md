@@ -34,7 +34,7 @@ flaws are the test data.
 - **Small commits with clear messages**, each one reviewable on its own. Never push unless
   asked.
 - **Readable over clever.** Plain Java, few dependencies, short methods, names from the
-  domain (snapshot, interval, delta, baseline). A change should touch one file plus a test.
+  domain (poll, reading, last snapshot, delta). A change should touch one file plus a test.
 - **Tests for the things that are easy to get wrong** (brief §3): the delta function as a pure
   unit with one named case per rule, plus one integration test against a real PostgreSQL with
   `pg_stat_statements` (Testcontainers) that performs a real reset.

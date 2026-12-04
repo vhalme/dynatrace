@@ -137,8 +137,8 @@ class DeltaCalculatorTest {
 
     // --- helpers ---
 
-    private List<StatementDelta> diff(Instant previousPollAt, Instant now, List<Reading> baseline, List<Reading> current) {
-        Map<StatementKey, Reading> byKey = baseline.stream()
+    private List<StatementDelta> diff(Instant previousPollAt, Instant now, List<Reading> lastSnapshot, List<Reading> current) {
+        Map<StatementKey, Reading> byKey = lastSnapshot.stream()
                 .collect(Collectors.toMap(Reading::key, Function.identity()));
         return calculator.diff(previousPollAt, now, byKey, current);
     }
