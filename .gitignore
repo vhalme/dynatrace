@@ -14,3 +14,5 @@ coverage/
 .idea/
 *.iml
 .vscode/
+# screenshot tool output
+.playwright-mcp/

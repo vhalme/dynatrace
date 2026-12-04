@@ -1,0 +1,142 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #1d1d1f;
+  background: #fff;
+  --muted: #5f6368;
+  --line: #dadce0;
+  --accent: #1a56db;
+}
+
+main {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 16px 24px 48px;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+h1 {
+  font-size: 1.4rem;
+  margin: 0;
+}
+
+h2 {
+  font-size: 1.1rem;
+  margin: 24px 0 8px;
+}
+
+h3 {
+  font-size: 0.95rem;
+  margin: 16px 0 4px;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.warning,
+.error {
+  padding: 8px 12px;
+  border-radius: 4px;
+}
+
+.warning {
+  background: #fff4e5;
+  border: 1px solid #f0a020;
+}
+
+.error {
+  background: #fdecea;
+  border: 1px solid #d93025;
+}
+
+table.queries {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.queries th,
+.queries td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.queries .num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.queries tbody tr {
+  cursor: pointer;
+}
+
+.queries tbody tr:hover,
+.queries tbody tr:focus {
+  background: #f1f5ff;
+  outline: none;
+}
+
+.queries tbody tr.selected {
+  background: #e3ecff;
+}
+
+/* Long SQL stays readable: wrapped, at most three lines in the table, all of it in the detail. */
+.queries .sql code {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.85rem;
+}
+
+.queries .role,
+.queries .share {
+  display: block;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+button.sort {
+  border: none;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+
+button.sort.active {
+  color: var(--accent);
+}
+
+.detail {
+  margin-top: 24px;
+  padding-top: 8px;
+  border-top: 2px solid var(--line);
+}
+
+.full-sql {
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #f6f8fa;
+  padding: 12px;
+  border-radius: 4px;
+  font-size: 0.85rem;
+}
