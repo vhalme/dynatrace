@@ -23,12 +23,12 @@ protects the correctness of the numbers, or carries a decision worth defending.
 | `reWriteBatchedInserts=true` | A performance setting with no measured need. |
 | Quoting the extension's schema name | The name comes from PostgreSQL's own catalog. |
 | `Counters.ZERO` | Used only by a test. |
+| Advisory lock per poll (a second collector skips) | Nothing in this assignment runs two collectors; the lock only insured against forgetting to stop one, and the on-call engineer gains nothing from it. Instead the README says to run one collector per database. In production, where a rolling deployment briefly runs two instances, it is the first thing to add (DESIGN.md §2, §9). |
 
 **Kept, with the value each one has:**
 
 | Extra | Value |
 |---|---|
-| Advisory lock per poll | Two collectors running at once cannot count an interval twice (ADR 0002). |
 | 7-day retention | The free tier's 500 MB would fill in weeks and the database would turn read-only. |
 | `stats_since` and the lower-counter guard | Exact reset detection on PostgreSQL 17, a fallback on 14-16 (ADR 0003). |
 | `sslmode=require` for a remote database | The password never crosses the network unencrypted. |
@@ -39,7 +39,7 @@ protects the correctness of the numbers, or carries a decision worth defending.
 
 ## Consequences
 
-- The collector is 603 lines of main code, down from 650.
+- The collector is about 590 lines of main code, down from 650.
 - Verified against Supabase with `load.js run`: the collector was killed with `kill -9` and started
   again; the first poll after the restart covered exactly the seconds since the last committed
   poll, with nothing lost or counted twice.

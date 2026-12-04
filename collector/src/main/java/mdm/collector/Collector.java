@@ -2,9 +2,7 @@ package mdm.collector;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
-import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -17,8 +15,6 @@ public final class Collector {
 
     private static final Logger LOG = Logger.getLogger(Collector.class.getName());
 
-    /** Any constant, the same for every collector: only one of them may poll at a time. */
-    private static final long POLL_LOCK_KEY = 0x6D646D_636F6CL; // "mdm col"
     private static final Duration RETENTION = Duration.ofDays(7);
     /** A gap longer than this many poll intervals means the collector was down: no deltas. */
     private static final int MAX_INTERVAL_POLLS = 10;
@@ -37,11 +33,6 @@ public final class Collector {
     public void pollOnce() throws SQLException {
         try {
             Connection c = connection();
-            if (!tryPollLock(c)) {
-                c.rollback();
-                LOG.info("Skipped: another collector is polling");
-                return;
-            }
             Instant now = store.now(c);
             List<ObservedStatement> observed = reader.read(c, config.ignoredRoles());
             List<Reading> readings = observed.stream().map(ObservedStatement::reading).toList();
@@ -60,15 +51,6 @@ public final class Collector {
             // Nothing of this poll is stored. A new connection next time also covers a dropped one.
             closeQuietly();
             throw e;
-        }
-    }
-
-    /** Transaction-scoped advisory lock: released by the commit or rollback, also if the collector dies. */
-    private static boolean tryPollLock(Connection c) throws SQLException {
-        try (Statement statement = c.createStatement();
-             ResultSet rs = statement.executeQuery("SELECT pg_try_advisory_xact_lock(" + POLL_LOCK_KEY + ")")) {
-            rs.next();
-            return rs.getBoolean(1);
         }
     }
 

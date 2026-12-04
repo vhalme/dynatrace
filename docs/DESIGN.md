@@ -47,14 +47,12 @@ entry's creation, not per interval, and are not used.
 
 ## 2. One poll is one transaction — Decided 2026-12-04
 
-1. `pg_try_advisory_xact_lock(<constant>)` as the first statement. If another collector holds
-   it, skip this poll: two collectors must not count the same interval twice.
-2. Read `now()` (the database clock) and the entries from `pg_stat_statements`. The
+1. Read `now()` (the database clock) and the entries from `pg_stat_statements`. The
    extension's schema is looked up once at startup from `pg_extension`, because Supabase has it
    in `extensions` and a stock server in `public`.
-3. Load the previous poll and the last snapshot from `monitoring`.
-4. `DeltaCalculator.diff(previous, current)`: a pure function, no JDBC.
-5. Insert the poll row, insert new `statement` rows, insert `statement_delta` rows,
+2. Load the previous poll and the last snapshot from `monitoring`.
+3. `DeltaCalculator.diff(previous, current)`: a pure function, no JDBC.
+4. Insert the poll row, insert new `statement` rows, insert `statement_delta` rows,
    replace `last_snapshot` (delete all, batch insert), delete polls older than 7 days
    (their deltas cascade), commit.
 
@@ -62,6 +60,12 @@ The last snapshot lives in the database and is replaced in the same transaction 
 are written. A failed poll writes nothing, so the next one diffs against the old last snapshot:
 one longer interval, nothing lost and nothing counted twice. A restarted collector continues
 from the stored last snapshot.
+
+**One collector per database.** Two collectors polling at the same moment would both subtract
+from the same last snapshot and store the same interval twice. Nothing in this assignment runs
+two; the README says so. In production, where a rolling deployment briefly runs the old and the
+new instance together, a transaction-scoped advisory lock taken as the poll's first statement
+would make a second collector skip (ADR 0004).
 
 Replacing the whole last snapshot (a few hundred rows) is chosen for being obviously correct:
 after a poll the table is exactly what was read.
@@ -190,5 +194,6 @@ Still to verify in phase 5: an `.rpc()` call into `monitoring` with the anon key
 Upserting only the changed last-snapshot rows; fetching query text only for new entries;
 percentiles (the view has only mean and stddev, and a mean hides the tail); plan capture and
 plan-change detection (buffers per call is the cheap proxy shown today); a sessions view from
-`pg_stat_activity`; at scale, publishing the readings to a log and running the diff as a keyed
+`pg_stat_activity`; an advisory lock per poll for deployments that can run two collectors;
+at scale, publishing the readings to a log and running the diff as a keyed
 consumer.

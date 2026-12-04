@@ -46,11 +46,9 @@ KB. That is hundreds of MB a week against a 500 MB limit.
 
 **Last snapshot in the collector's memory instead of a table.** Rejected, though simpler (no table,
 no replace per poll, about 30 fewer lines). After a collector restart the memory is empty and one
-interval is lost as a gap. Worse, two collectors running at the same time would each diff
-against their own memory and both write the same interval: double counting. With the last
-snapshot in the database, read and replaced in the transaction that holds an advisory lock, a second
-collector skips while the first holds the lock, and any collector continues from the last
-committed poll. A poll that fails writes nothing and the next one diffs against the old
+interval is lost as a gap. Two collectors taking turns would each diff against their own memory
+and both write the same activity: double counting. With the last snapshot in the database, any
+collector continues from the last committed poll. A poll that fails writes nothing and the next one diffs against the old
 last snapshot: one longer interval, nothing lost or counted twice.
 
 **Skip a statement's delta when its counters restarted, or drop the `counters_restarted`
