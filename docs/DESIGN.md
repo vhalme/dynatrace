@@ -1,0 +1,182 @@
+# Design
+
+Status per section: **Decided** (with date) or **Proposed**. Facts about PostgreSQL and
+Supabase that were checked only against documentation or source are listed in §8 and are
+verified on the real server before code relies on them.
+
+## 1. The delta rule — Decided 2026-12-04
+
+A counter is one `pg_stat_statements` entry, keyed by `(userid, dbid, queryid, toplevel)`.
+Only entries of the current database are read. For each entry at each poll:
+
+| Situation | Delta for the interval | Why |
+|---|---|---|
+| First poll ever (no previous snapshot) | none; store the baseline only | the counters cover an unknown period; counting them would put hours into 15 s |
+| Previous snapshot older than 10 poll intervals (collector was down) | none; store the baseline only | the total would be right but would land in one interval and show as a spike; the chart shows a gap instead |
+| No baseline row for this entry | `current` | the entry was created after the previous poll, so all of it happened in this interval |
+| `stats_since` differs from the baseline's | `current`, flagged `counters_restarted` | the entry was reset or re-created; exact, also when the counter has already grown past its old value |
+| Any counter lower than the baseline | `current`, flagged | guard, and the only signal on PG 14-16 |
+| Otherwise | `current - baseline` | normal interval |
+| Baseline row with no current entry | none; baseline row dropped | evicted or reset and not run since |
+
+Rows are written only when delta `calls > 0`.
+
+**Why `stats_since` (PG 17+).** A counter can start again from zero after a manual reset of
+everything, a reset of one entry, eviction (`pg_stat_statements.max` reached) or a restart
+that lost the statistics file. In the PostgreSQL 17 source `stats_since` is set only when an
+entry is allocated, every reset removes the entry, and a clean shutdown saves and reloads it.
+So "`stats_since` moved" is true exactly when the counters restarted. The usual test,
+"current < previous", misses a reset after which the counter has already grown past its old
+value; the delta is then silently too small.
+
+**What cannot be recovered.** Activity between the last poll and a reset is gone at the
+source, so a flagged interval is a lower bound. Time is added to the counters when a statement
+*finishes*: a ten-minute query lands whole in the interval where it ended. Failed and
+cancelled statements are never counted by `pg_stat_statements`.
+
+**Known limit.** Changing `IGNORED_ROLES` between runs makes old entries look first-seen.
+Clear `monitoring.baseline` and `monitoring.snapshot` when changing it.
+
+Counters diffed: `calls`, `total_exec_time`, `rows`, `shared_blks_hit`, `shared_blks_read`.
+Mean time is never stored; it is `total / calls`. `min`, `max` and `stddev` are since the
+entry's creation, not per interval, and are not used.
+
+## 2. One poll is one transaction — Decided 2026-12-04
+
+1. `pg_try_advisory_xact_lock(<constant>)` as the first statement. If another collector holds
+   it, skip this poll: two collectors must not count the same interval twice.
+2. Read `now()` (the database clock) and the entries from `pg_stat_statements`. The
+   extension's schema is looked up once at startup from `pg_extension`, because Supabase has it
+   in `extensions` and a stock server in `public`.
+3. Load the previous snapshot and the baseline from `monitoring`.
+4. `DeltaCalculator.diff(previous, current)`: a pure function, no JDBC.
+5. Insert the snapshot row, insert new `statement` rows, insert `statement_interval` rows,
+   replace `baseline` (delete all, batch insert), delete snapshots older than 7 days
+   (intervals cascade), commit.
+
+The baseline lives in the database, in the same transaction as the intervals. A failed poll
+writes nothing, so the next one diffs against the old baseline: one longer interval, nothing
+lost and nothing counted twice. A restarted collector continues from the stored baseline.
+
+Replacing the whole baseline (a few hundred rows) is chosen for being obviously correct:
+after a poll the table is exactly what was read.
+
+## 3. The tool's own queries — Decided 2026-12-04, pending the check in §8
+
+Excluded by identity, not by query text.
+
+- The collector connects as its own role `mdm_collector`: LOGIN, member of `pg_monitor`, DML
+  on the `monitoring` tables, nothing on the shop's tables. It skips entries of its own
+  `userid`. The load generator runs as `postgres`, so the shop and the tool never share one.
+  Without the grant, other roles' entries have a NULL `queryid` and cannot be keyed.
+- The UI reads through Supabase's Data API as other roles; they are skipped by role name
+  (`IGNORED_ROLES`, default `authenticator,anon,authenticated`).
+- Role DDL (`CREATE/ALTER ROLE|USER ...`) is never copied. `pg_stat_statements` keeps utility
+  statements verbatim, password included, and `monitoring` is readable with the public key.
+  The setup script also ends with `pg_stat_statements_reset()`.
+- `statement_timeout` is set on the role, so the monitor cannot hang on a struggling database.
+
+**Fallback** if the provider refuses the role or the grant: connect as the shop's role, start
+every collector statement with `/* mdm-collector */` and filter on that marker. Weaker: it
+depends on text, and the driver's `BEGIN`/`COMMIT` share entries with the shop's.
+
+## 4. Tables — Decided 2026-12-04
+
+`db/monitoring.sql`, run once as `postgres` (also the test container's init script).
+
+```
+monitoring.snapshot            one row per successful poll
+  id bigint identity PK, captured_at timestamptz, interval_start timestamptz null (first poll)
+
+monitoring.statement           one row per pg_stat_statements entry ever seen; SQL text stored once
+  id bigint identity PK, UNIQUE (userid, dbid, queryid, toplevel), role_name, query, first_seen_at
+
+monitoring.statement_interval  what one statement did between two polls
+  PK (snapshot_id, statement_id), calls, total_exec_time_ms, rows,
+  shared_blks_hit, shared_blks_read, counters_restarted
+  index (statement_id, snapshot_id)
+
+monitoring.baseline            the collector's working state: raw counters at the last poll
+  PK (userid, dbid, queryid, toplevel), stats_since, calls, total_exec_time_ms, rows,
+  shared_blks_hit, shared_blks_read
+```
+
+The UI identifies a statement by the surrogate `statement.id`: `queryid` is a 64-bit hash and
+loses precision as a JSON number in JavaScript. The tables are created by `postgres`, so the
+brief's `supabase-expose-monitoring.sql` works as written.
+
+## 5. Read side — Decided 2026-12-04
+
+Three SQL functions, called with `supabase-js` `.schema('monitoring').rpc()`:
+
+- `top_queries(window_minutes)`: per statement `sum(calls)`, `sum(total)`, mean =
+  `sum(total) / sum(calls)` (never an average of interval means), share of all database time,
+  rows per call, buffers per call (`hit + read`). Only intervals that lie fully inside the
+  window, so the error is at most one poll interval at the window's start. No LIMIT: the
+  browser sorts, so sorting by calls or mean cannot miss a row.
+- `query_series(statement_id, window_minutes)`: snapshots in the window LEFT JOIN the
+  statement's rows. "No calls" is 0 with a NULL mean; "collector was down" is a gap.
+- `collector_status()`: last snapshot time and its age on the database clock.
+
+EXECUTE is granted to `anon, authenticated` explicitly.
+
+## 6. Collector — Decided 2026-12-04
+
+Java 21, plain Java, pgjdbc, Maven wrapper. The collector is a loop, one read, one
+transaction and a pure function; a framework would add more than it saves.
+
+| File | Job |
+|---|---|
+| `Main` | read config, start a single-thread `ScheduledExecutorService` with fixed delay, shutdown hook |
+| `Config` | `DATABASE_URL` (the `postgresql://` form `load.js` uses, converted to a JDBC URL and properties), `POLL_INTERVAL_SECONDS` (15), `IGNORED_ROLES` |
+| `StatementKey`, `Counters`, `StatementStats`, `Snapshot`, `StatementDelta` | records |
+| `DeltaCalculator` | the table in §1 |
+| `StatStatementsReader` | the one SELECT on `pg_stat_statements` |
+| `MonitoringStore` | previous snapshot, baseline, writes |
+| `Collector` | `pollOnce()`: the transaction in §2 |
+
+One thread, so no shared mutable state. Fixed delay, not fixed rate: a slow poll is never
+followed at once by another on a database that is already struggling. Each poll is wrapped in
+try/catch, because an exception would otherwise cancel the schedule silently. One connection,
+validated or reopened at the start of each poll.
+
+## 7. UI — Decided 2026-12-04
+
+React + TypeScript + Vite, `supabase-js`, TanStack Query, Recharts. One page, for an on-call
+engineer at 3 AM.
+
+- **Header:** window selector 5 / 15 / 60 min (default 15), auto-refresh toggle, refresh
+  button, "last collected 12 s ago", and a warning when the collector has not reported for
+  more than a minute. Stale data that looks fresh is the worst state a monitor can be in.
+- **Top queries table:** SQL (monospace, wrapped, clamped to three lines), total time with its
+  share of database time, calls, mean, rows per call, buffers per call. Sortable by total
+  (default), mean and calls; header buttons with `aria-sort`; rows reachable by keyboard.
+  Many buffers for few rows is the missing-index signal (`load.js regress` shows it).
+- **Row click:** the full SQL and two stacked charts on one time axis: mean latency (line) and
+  calls per interval (bars). Two panels, not a dual axis.
+- **States:** loading, error with the message and a retry, empty with the reason (no activity
+  in the window, or the collector is not reporting).
+- **Bonus (one):** the window selector with auto-refresh.
+
+Tests: Vitest for the pure functions (sorting, formatting). No component test; that would be
+a second bonus.
+
+## 8. To verify on the real server (phase 1)
+
+- PostgreSQL major version; `stats_since` present.
+- `postgres` can create `mdm_collector` and `GRANT pg_monitor` to it; the role connects
+  through the session pooler as `mdm_collector.<project-ref>` and sees other roles' `queryid`.
+- `mdm_collector` has USAGE on the `extensions` schema. If it cannot be granted: a
+  `postgres`-owned view in `monitoring` over `pg_stat_statements`, with SELECT revoked from the
+  API roles.
+- `pg_stat_statements_reset()` is allowed for `postgres`.
+- Which roles appear in `pg_stat_statements` on an idle project (sets the `IGNORED_ROLES` default).
+- An `.rpc()` call into `monitoring` works with the anon key.
+
+## 9. Left out on purpose
+
+Upserting only the changed baseline rows; fetching query text only for new entries;
+percentiles (the view has only mean and stddev, and a mean hides the tail); plan capture and
+plan-change detection (buffers per call is the cheap proxy shown today); a sessions view from
+`pg_stat_activity`; at scale, publishing snapshots to a log and running the diff as a keyed
+consumer.

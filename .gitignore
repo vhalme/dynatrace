@@ -1,0 +1,16 @@
+# secrets
+.env
+.env.*
+!.env.example
+# build
+node_modules/
+dist/
+target/
+build/
+.gradle/
+coverage/
+# os / ide
+.DS_Store
+.idea/
+*.iml
+.vscode/
