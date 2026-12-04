@@ -34,7 +34,7 @@ public final class DeltaCalculator {
      */
     public List<StatementDelta> diff(Instant previousPollAt, Instant now,
                                      Map<StatementKey, Reading> lastSnapshot, Collection<Reading> current) {
-        if (previousPollAt == null || Duration.between(previousPollAt, now).compareTo(maxInterval) > 0) {
+        if (intervalStart(previousPollAt, now) == null) {
             return List.of();
         }
         List<StatementDelta> deltas = new ArrayList<>();
@@ -45,6 +45,17 @@ public final class DeltaCalculator {
             }
         }
         return deltas;
+    }
+
+    /**
+     * The start of the interval this poll's deltas cover: the previous poll's time, or null when
+     * this poll stores no deltas (no previous poll, or a gap longer than {@code maxInterval}).
+     */
+    public Instant intervalStart(Instant previousPollAt, Instant now) {
+        if (previousPollAt == null || Duration.between(previousPollAt, now).compareTo(maxInterval) > 0) {
+            return null;
+        }
+        return previousPollAt;
     }
 
     private static StatementDelta deltaOf(Reading current, Reading previous) {

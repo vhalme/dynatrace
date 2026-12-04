@@ -45,5 +45,4 @@ Budget: about 4 hours of build, as the brief asks; review and README on top.
   two polls; `heal`: they return.
 - `load.js reset` mid-run: no spike and no negative value in the next interval; rows flagged.
 - Collector stopped for five minutes: the page warns, the chart shows a gap, no spike after.
-- A second collector logs that it skipped; no doubled interval.
 - `npm test` and `npm run build` clean; the page is usable with the keyboard only.

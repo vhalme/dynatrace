@@ -38,6 +38,11 @@ which is worse than a lower bound. ([ADR 0003](adr/0003-intervals-with-a-counter
 *finishes*: a ten-minute query lands whole in the interval where it ended. Failed and
 cancelled statements are never counted by `pg_stat_statements`.
 
+**The last snapshot must be complete.** "No last-snapshot row" means "first seen" only if every
+entry the previous poll could see is in the last snapshot, so the reader never drops an entry it
+can see (entries with unreadable text are kept). `stats_since` cannot replace this: a statement is
+invisible during its first run and appears with `stats_since` at its start.
+
 **Known limit.** Changing `IGNORED_ROLES` between runs makes old entries look first-seen.
 Clear `monitoring.last_snapshot` and `monitoring.poll` when changing it.
 
@@ -47,14 +52,12 @@ entry's creation, not per interval, and are not used.
 
 ## 2. One poll is one transaction — Decided 2026-12-04
 
-1. `pg_try_advisory_xact_lock(<constant>)` as the first statement. If another collector holds
-   it, skip this poll: two collectors must not count the same interval twice.
-2. Read `now()` (the database clock) and the entries from `pg_stat_statements`. The
+1. Read `now()` (the database clock) and the entries from `pg_stat_statements`. The
    extension's schema is looked up once at startup from `pg_extension`, because Supabase has it
    in `extensions` and a stock server in `public`.
-3. Load the previous poll and the last snapshot from `monitoring`.
-4. `DeltaCalculator.diff(previous, current)`: a pure function, no JDBC.
-5. Insert the poll row, insert new `statement` rows, insert `statement_delta` rows,
+2. Load the previous poll and the last snapshot from `monitoring`.
+3. `DeltaCalculator.diff(previous, current)`: a pure function, no JDBC.
+4. Insert the poll row, insert new `statement` rows, insert `statement_delta` rows,
    replace `last_snapshot` (delete all, batch insert), delete polls older than 7 days
    (their deltas cascade), commit.
 
@@ -62,6 +65,12 @@ The last snapshot lives in the database and is replaced in the same transaction 
 are written. A failed poll writes nothing, so the next one diffs against the old last snapshot:
 one longer interval, nothing lost and nothing counted twice. A restarted collector continues
 from the stored last snapshot.
+
+**One collector per database.** Two collectors polling at the same moment would both subtract
+from the same last snapshot and store the same interval twice. Nothing in this assignment runs
+two; the README says so. In production, where a rolling deployment briefly runs the old and the
+new instance together, a transaction-scoped advisory lock taken as the poll's first statement
+would make a second collector skip (ADR 0004).
 
 Replacing the whole last snapshot (a few hundred rows) is chosen for being obviously correct:
 after a poll the table is exactly what was read.
@@ -136,7 +145,7 @@ transaction and a pure function; a framework would add more than it saves.
 
 | File | Job |
 |---|---|
-| `Main` | read config, start a single-thread `ScheduledExecutorService` with fixed delay, shutdown hook |
+| `Main` | read config, then loop on the main thread: poll, sleep one interval |
 | `Config` | `DATABASE_URL` (the `postgresql://` form `load.js` uses, converted to a JDBC URL and properties), `POLL_INTERVAL_SECONDS` (15), `IGNORED_ROLES` |
 | `StatementKey`, `Counters`, `Reading`, `StatementDelta` | records |
 | `DeltaCalculator` | the table in §1 |
@@ -144,10 +153,11 @@ transaction and a pure function; a framework would add more than it saves.
 | `MonitoringStore` | previous poll, last snapshot, writes |
 | `Collector` | `pollOnce()`: the transaction in §2 |
 
-One thread, so no shared mutable state. Fixed delay, not fixed rate: a slow poll is never
-followed at once by another on a database that is already struggling. Each poll is wrapped in
-try/catch, because an exception would otherwise cancel the schedule silently. One connection,
-validated or reopened at the start of each poll.
+One thread, so no shared mutable state. Sleeping a full interval after each poll (fixed delay,
+not fixed rate): a slow poll is never followed at once by another on a database that is already
+struggling. A failed poll is logged and the loop goes on; it also closes the connection, and the
+next poll opens a new one. No graceful shutdown: a poll is one transaction, so stopping at any
+moment is safe. Extras removed and kept, and why: [ADR 0004](adr/0004-collector-extras-earn-their-place.md).
 
 ## 7. UI — Decided 2026-12-04
 
@@ -189,5 +199,6 @@ Still to verify in phase 5: an `.rpc()` call into `monitoring` with the anon key
 Upserting only the changed last-snapshot rows; fetching query text only for new entries;
 percentiles (the view has only mean and stddev, and a mean hides the tail); plan capture and
 plan-change detection (buffers per call is the cheap proxy shown today); a sessions view from
-`pg_stat_activity`; at scale, publishing the readings to a log and running the diff as a keyed
+`pg_stat_activity`; an advisory lock per poll for deployments that can run two collectors;
+at scale, publishing the readings to a log and running the diff as a keyed
 consumer.

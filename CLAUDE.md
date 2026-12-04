@@ -54,8 +54,8 @@ flaws are the test data.
 
 ## Stack (DESIGN.md §6-7)
 
-- **Collector:** Java 21, plain Java (no framework), pgjdbc, single-thread
-  `ScheduledExecutorService`, Maven wrapper; JUnit 5, Testcontainers (`postgres:17` with
+- **Collector:** Java 21, plain Java (no framework), pgjdbc, a poll-and-sleep loop on the main
+  thread, Maven wrapper; JUnit 5, Testcontainers (`postgres:17` with
   `shared_preload_libraries=pg_stat_statements`).
 - **UI:** React + TypeScript + Vite, `supabase-js` `.rpc()` against the `monitoring` schema,
   TanStack Query, Recharts; Vitest for pure functions.
