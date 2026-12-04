@@ -44,7 +44,9 @@ can see (entries with unreadable text are kept). `stats_since` cannot replace th
 invisible during its first run and appears with `stats_since` at its start.
 
 **Known limit.** Changing `IGNORED_ROLES` between runs makes old entries look first-seen.
-Clear `monitoring.last_snapshot` and `monitoring.poll` when changing it.
+Clear the monitoring data when changing it, with
+`TRUNCATE monitoring.statement_delta, monitoring.poll, monitoring.last_snapshot RESTART IDENTITY`:
+the page notices the restarted poll ids and drops what it holds.
 
 Counters diffed: `calls`, `total_exec_time`, `rows`, `shared_blks_hit`, `shared_blks_read`.
 Mean time is never stored; it is `total / calls`. `min`, `max` and `stddev` are since the
@@ -183,8 +185,9 @@ waits for the network (§5).
 | `CollectorStatus.tsx` | the age of the data, counting every second; the only part on a timer |
 
 - **Header:** window selector 5 / 15 / 60 min (default 15), auto-refresh toggle, refresh
-  button, "last collected 12 s ago", and a warning when the collector has not reported for
-  more than a minute. Stale data that looks fresh is the worst state a monitor can be in.
+  button, "last collected 12 s ago", counting every second. Over a minute it becomes a warning
+  that names the cause: the collector has not reported, or the page has not refreshed (auto-refresh
+  off, or the network failing). Stale data that looks fresh is the worst state a monitor can be in.
 - **Top queries table:** SQL (monospace, wrapped, clamped to three lines), total time with its
   share of database time, calls, mean, rows per call, blocks per call. Sortable by total
   (default), mean and calls; header buttons with `aria-sort`; rows reachable by keyboard.
@@ -217,7 +220,7 @@ anon key; legacy anon keys are retired in 2027):
 | Fact | Result |
 |---|---|
 | Exposing `monitoring` | Data API settings, "Exposed schemas"; the first save did not stick, check it after saving |
-| The three functions | callable as `anon` (`POST /rest/v1/rpc/<name>` with `Content-Profile: monitoring`) |
+| `monitoring.feed` | callable as `anon` (`POST /rest/v1/rpc/feed` with `Content-Profile: monitoring`): first load 55 kB (15 kB compressed), a refresh about 3 kB |
 | Writes as `anon` | refused: `permission denied for table poll` |
 | The shop's tables | readable by `anon` by grant, but Supabase enabled row-level security on them without policies, so `anon` sees no rows |
 | Max rows | the Data API returns at most 1000 rows per call; `feed` returns one JSON document, so the limit does not apply |
