@@ -53,6 +53,9 @@ collector skips while the first holds the lock, and any collector continues from
 committed poll. A poll that fails writes nothing and the next one diffs against the old
 last snapshot: one longer interval, nothing lost or counted twice.
 
+**Skip a statement's delta when its counters restarted, or drop the `counters_restarted`
+flag.** Considered on review; see [ADR 0003](0003-intervals-with-a-counter-restart.md).
+
 **Store the raw cumulative counters and compute the deltas when reading (SQL `lag()`).** Rejected:
 the brief asks for per-interval deltas, not raw totals. It would keep the raw data and let the
 delta logic be fixed later, but every read would repeat the reset handling, and the page's

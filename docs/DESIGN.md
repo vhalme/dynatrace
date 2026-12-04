@@ -30,7 +30,11 @@ So "`stats_since` moved" is true exactly when the counters restarted. The usual 
 value; the delta is then silently too small.
 
 **What cannot be recovered.** Activity between the last poll and a reset is gone at the
-source, so a flagged interval is a lower bound. Time is added to the counters when a statement
+source, so a flagged interval is a lower bound: anywhere between 0 and the true value, never
+negative or inflated. One short interval in a 15-minute window (60 intervals) changes the window's
+total by at most about 1/60. The flag keeps these points identifiable, so they can be marked on the
+chart or excluded later. Not storing them instead would show a statement that ran as "0 calls",
+which is worse than a lower bound. ([ADR 0003](adr/0003-intervals-with-a-counter-restart.md)) Time is added to the counters when a statement
 *finishes*: a ten-minute query lands whole in the interval where it ended. Failed and
 cancelled statements are never counted by `pg_stat_statements`.
 
