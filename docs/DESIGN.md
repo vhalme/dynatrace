@@ -136,7 +136,9 @@ Three SQL functions, called with `supabase-js` `.schema('monitoring').rpc()`:
   statement's rows. "No calls" is 0 with a NULL mean; "collector was down" is a gap.
 - `collector_status()`: last poll time and its age on the database clock.
 
-EXECUTE is granted to `anon, authenticated` explicitly.
+EXECUTE is granted to `anon, authenticated` explicitly (in `db/monitoring.sql`, only where those
+roles exist). Tested in `ReadFunctionsIT`: mean is total over calls, the window counts only
+intervals inside it, shares add up to one, and the series shows a gap and a zero apart.
 
 ## 6. Collector — Decided 2026-12-04
 
@@ -192,7 +194,16 @@ Supabase free tier, West EU (Ireland), session pooler.
 | `mdm_collector` | created, `pg_monitor` and USAGE on `extensions` granted, `statement_timeout` 10 s set on the role; connects through the pooler as `mdm_collector.<project-ref>`; sees other roles' `queryid` and text |
 | Roles in `pg_stat_statements` on an idle project | Supabase's own services (`supabase_auth_admin`, `supabase_storage_admin`, `supabase_admin`), `authenticator`, `pgbouncer` (the pooler's auth lookup), `postgres` |
 
-Still to verify in phase 5: an `.rpc()` call into `monitoring` with the anon key.
+Verified in phase 5, through the Data API with the publishable key (Supabase's new name for the
+anon key; legacy anon keys are retired in 2027):
+
+| Fact | Result |
+|---|---|
+| Exposing `monitoring` | Data API settings, "Exposed schemas"; the first save did not stick, check it after saving |
+| The three functions | callable as `anon` (`POST /rest/v1/rpc/<name>` with `Content-Profile: monitoring`) |
+| Writes as `anon` | refused: `permission denied for table poll` |
+| The shop's tables | readable by `anon` by grant, but Supabase enabled row-level security on them without policies, so `anon` sees no rows |
+| Max rows | the Data API returns at most 1000 rows per call; `top_queries` returns one row per active statement, far fewer here |
 
 ## 9. Left out on purpose
 

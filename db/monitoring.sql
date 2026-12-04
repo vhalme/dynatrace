@@ -65,3 +65,85 @@ CREATE TABLE IF NOT EXISTS monitoring.last_snapshot (
 -- The collector writes; it has no rights on the shop's tables.
 GRANT USAGE ON SCHEMA monitoring TO mdm_collector;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA monitoring TO mdm_collector;
+
+-- ---------------------------------------------------------------------------------------------
+-- Read side (DESIGN.md §5): what the page calls through Supabase's Data API with the public key.
+-- Times are taken from the database clock (now()), never the browser's.
+
+-- One row per statement with activity in the last window_minutes, for the top-queries table.
+-- Only polls whose whole interval lies in the window count, so the window can miss at most one
+-- poll interval at its start, and never counts activity from before it. No LIMIT: the page sorts
+-- by total, mean or calls, and a LIMIT chosen for one order would hide rows of another.
+CREATE OR REPLACE FUNCTION monitoring.top_queries(window_minutes int DEFAULT 15)
+RETURNS TABLE (
+  statement_id       bigint,
+  role_name          text,
+  query              text,
+  calls              bigint,
+  total_exec_time_ms double precision,
+  mean_exec_time_ms  double precision,  -- total / calls over the window, never a mean of means
+  share_of_total     double precision,  -- this statement's part of all database time in the window
+  rows_per_call      double precision,
+  buffers_per_call   double precision   -- shared blocks hit + read: the "work" per call
+)
+LANGUAGE sql STABLE AS $$
+  WITH per_statement AS (
+    SELECT d.statement_id,
+           sum(d.calls)                                AS calls,
+           sum(d.total_exec_time_ms)                   AS total,
+           sum(d.rows)                                 AS rows,
+           sum(d.shared_blks_hit + d.shared_blks_read) AS buffers
+    FROM monitoring.statement_delta d
+    JOIN monitoring.poll p ON p.id = d.poll_id
+    WHERE p.interval_start >= now() - make_interval(mins => window_minutes)
+    GROUP BY d.statement_id
+  )
+  SELECT s.id, s.role_name, s.query, ps.calls, ps.total,
+         ps.total / ps.calls,
+         ps.total / nullif(sum(ps.total) OVER (), 0),
+         ps.rows::double precision / ps.calls,
+         ps.buffers::double precision / ps.calls
+  FROM per_statement ps
+  JOIN monitoring.statement s ON s.id = ps.statement_id
+  ORDER BY ps.total DESC
+$$;
+
+-- One row per poll in the window for one statement, for its chart.
+-- calls 0 and mean NULL: the collector looked and the statement did not run.
+-- calls NULL: no interval to report (first poll, or the first after the collector was down),
+-- so the chart shows a gap instead of a zero.
+CREATE OR REPLACE FUNCTION monitoring.query_series(statement_id bigint, window_minutes int DEFAULT 15)
+RETURNS TABLE (
+  polled_at          timestamptz,
+  calls              bigint,
+  mean_exec_time_ms  double precision
+)
+LANGUAGE sql STABLE AS $$
+  SELECT p.polled_at,
+         CASE WHEN p.interval_start IS NULL THEN NULL ELSE coalesce(d.calls, 0) END,
+         d.total_exec_time_ms / d.calls
+  FROM monitoring.poll p
+  LEFT JOIN monitoring.statement_delta d
+         ON d.poll_id = p.id AND d.statement_id = query_series.statement_id
+  WHERE p.polled_at >= now() - make_interval(mins => window_minutes)
+  ORDER BY p.polled_at
+$$;
+
+-- When the collector last stored a poll, and how long ago on the database clock: the page warns
+-- when the data is stale instead of showing old numbers as current.
+CREATE OR REPLACE FUNCTION monitoring.collector_status()
+RETURNS TABLE (last_poll_at timestamptz, seconds_since_last_poll double precision)
+LANGUAGE sql STABLE AS $$
+  SELECT max(polled_at), extract(epoch FROM now() - max(polled_at))
+  FROM monitoring.poll
+$$;
+
+-- On Supabase the page runs as anon (public key). Plain PostgreSQL, as in the tests, has no such
+-- roles. Reading the tables is granted by the brief's supabase-expose-monitoring.sql.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    GRANT EXECUTE ON FUNCTION monitoring.top_queries(int), monitoring.query_series(bigint, int),
+                              monitoring.collector_status() TO anon, authenticated;
+  END IF;
+END $$;
