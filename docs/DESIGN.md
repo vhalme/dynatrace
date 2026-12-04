@@ -125,7 +125,9 @@ with deltas at read time, deltas in SQL) and why they were rejected:
 
 ## 5. Read side — Decided 2026-12-04
 
-Three SQL functions, called with `supabase-js` `.schema('monitoring').rpc()`:
+Three SQL functions, called with `supabase-js` `.schema('monitoring').rpc()`. Why functions in the
+database rather than aggregation in the browser or a backend of our own:
+[ADR 0005](adr/0005-read-side-as-sql-functions.md).
 
 - `top_queries(window_minutes)`: per statement `sum(calls)`, `sum(total)`, mean =
   `sum(total) / sum(calls)` (never an average of interval means), share of all database time,
@@ -133,10 +135,14 @@ Three SQL functions, called with `supabase-js` `.schema('monitoring').rpc()`:
   window, so the error is at most one poll interval at the window's start. No LIMIT: the
   browser sorts, so sorting by calls or mean cannot miss a row.
 - `query_series(statement_id, window_minutes)`: polls in the window LEFT JOIN the
-  statement's rows. "No calls" is 0 with a NULL mean; "collector was down" is a gap.
+  statement's rows, with the same window rule as `top_queries`. "No calls" is 0 with a NULL mean;
+  "collector was down" is a gap. Each row carries its interval's length, so the chart can show
+  calls per minute.
 - `collector_status()`: last poll time and its age on the database clock.
 
-EXECUTE is granted to `anon, authenticated` explicitly.
+EXECUTE is granted to `anon, authenticated` explicitly (in `db/monitoring.sql`, only where those
+roles exist). Tested in `ReadFunctionsIT`: mean is total over calls, the window counts only
+intervals inside it, shares add up to one, and the series shows a gap and a zero apart.
 
 ## 6. Collector — Decided 2026-12-04
 
@@ -172,7 +178,9 @@ engineer at 3 AM.
   (default), mean and calls; header buttons with `aria-sort`; rows reachable by keyboard.
   Many buffers for few rows is the missing-index signal (`load.js regress` shows it).
 - **Row click:** the full SQL and two stacked charts on one time axis: mean latency (line) and
-  calls per interval (bars). Two panels, not a dual axis.
+  calls per minute in each interval (bars). Two panels, not a dual axis. Per minute rather than
+  per interval: an interval is longer after a failed poll, and its raw count would look like a
+  burst of calls; with every interval at 15 s the two are the same picture.
 - **States:** loading, error with the message and a retry, empty with the reason (no activity
   in the window, or the collector is not reporting).
 - **Bonus (one):** the window selector with auto-refresh.
@@ -192,7 +200,16 @@ Supabase free tier, West EU (Ireland), session pooler.
 | `mdm_collector` | created, `pg_monitor` and USAGE on `extensions` granted, `statement_timeout` 10 s set on the role; connects through the pooler as `mdm_collector.<project-ref>`; sees other roles' `queryid` and text |
 | Roles in `pg_stat_statements` on an idle project | Supabase's own services (`supabase_auth_admin`, `supabase_storage_admin`, `supabase_admin`), `authenticator`, `pgbouncer` (the pooler's auth lookup), `postgres` |
 
-Still to verify in phase 5: an `.rpc()` call into `monitoring` with the anon key.
+Verified in phase 5, through the Data API with the publishable key (Supabase's new name for the
+anon key; legacy anon keys are retired in 2027):
+
+| Fact | Result |
+|---|---|
+| Exposing `monitoring` | Data API settings, "Exposed schemas"; the first save did not stick, check it after saving |
+| The three functions | callable as `anon` (`POST /rest/v1/rpc/<name>` with `Content-Profile: monitoring`) |
+| Writes as `anon` | refused: `permission denied for table poll` |
+| The shop's tables | readable by `anon` by grant, but Supabase enabled row-level security on them without policies, so `anon` sees no rows |
+| Max rows | the Data API returns at most 1000 rows per call; `top_queries` returns one row per active statement, far fewer here |
 
 ## 9. Left out on purpose
 
