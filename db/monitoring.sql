@@ -69,12 +69,15 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA monitoring TO mdm_c
 -- ---------------------------------------------------------------------------------------------
 -- Read side (DESIGN.md §5): what the page calls through Supabase's Data API with the public key.
 -- Times are taken from the database clock (now()), never the browser's.
+-- Each function is dropped first: CREATE OR REPLACE cannot change a function's returned columns,
+-- so adding a column and running this file again would otherwise fail.
 
 -- One row per statement with activity in the last window_minutes, for the top-queries table.
 -- Only polls whose whole interval lies in the window count, so the window can miss at most one
 -- poll interval at its start, and never counts activity from before it. No LIMIT: the page sorts
 -- by total, mean or calls, and a LIMIT chosen for one order would hide rows of another.
-CREATE OR REPLACE FUNCTION monitoring.top_queries(window_minutes int DEFAULT 15)
+DROP FUNCTION IF EXISTS monitoring.top_queries(int);
+CREATE FUNCTION monitoring.top_queries(window_minutes int DEFAULT 15)
 RETURNS TABLE (
   statement_id       bigint,
   role_name          text,
@@ -112,26 +115,33 @@ $$;
 -- calls 0 and mean NULL: the collector looked and the statement did not run.
 -- calls NULL: no interval to report (first poll, or the first after the collector was down),
 -- so the chart shows a gap instead of a zero.
-CREATE OR REPLACE FUNCTION monitoring.query_series(statement_id bigint, window_minutes int DEFAULT 15)
+-- interval_seconds: usually the poll interval, longer after a failed poll. The chart divides by
+-- it, so a longer interval does not look like a burst of calls.
+-- The window is the same as top_queries': intervals that start inside it (or, for a gap, polls).
+DROP FUNCTION IF EXISTS monitoring.query_series(bigint, int);
+CREATE FUNCTION monitoring.query_series(statement_id bigint, window_minutes int DEFAULT 15)
 RETURNS TABLE (
   polled_at          timestamptz,
+  interval_seconds   double precision,
   calls              bigint,
   mean_exec_time_ms  double precision
 )
 LANGUAGE sql STABLE AS $$
   SELECT p.polled_at,
+         extract(epoch FROM p.polled_at - p.interval_start),
          CASE WHEN p.interval_start IS NULL THEN NULL ELSE coalesce(d.calls, 0) END,
          d.total_exec_time_ms / d.calls
   FROM monitoring.poll p
   LEFT JOIN monitoring.statement_delta d
          ON d.poll_id = p.id AND d.statement_id = query_series.statement_id
-  WHERE p.polled_at >= now() - make_interval(mins => window_minutes)
+  WHERE coalesce(p.interval_start, p.polled_at) >= now() - make_interval(mins => window_minutes)
   ORDER BY p.polled_at
 $$;
 
 -- When the collector last stored a poll, and how long ago on the database clock: the page warns
 -- when the data is stale instead of showing old numbers as current.
-CREATE OR REPLACE FUNCTION monitoring.collector_status()
+DROP FUNCTION IF EXISTS monitoring.collector_status();
+CREATE FUNCTION monitoring.collector_status()
 RETURNS TABLE (last_poll_at timestamptz, seconds_since_last_poll double precision)
 LANGUAGE sql STABLE AS $$
   SELECT max(polled_at), extract(epoch FROM now() - max(polled_at))

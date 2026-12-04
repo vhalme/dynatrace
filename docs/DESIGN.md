@@ -125,7 +125,9 @@ with deltas at read time, deltas in SQL) and why they were rejected:
 
 ## 5. Read side — Decided 2026-12-04
 
-Three SQL functions, called with `supabase-js` `.schema('monitoring').rpc()`:
+Three SQL functions, called with `supabase-js` `.schema('monitoring').rpc()`. Why functions in the
+database rather than aggregation in the browser or a backend of our own:
+[ADR 0005](adr/0005-read-side-as-sql-functions.md).
 
 - `top_queries(window_minutes)`: per statement `sum(calls)`, `sum(total)`, mean =
   `sum(total) / sum(calls)` (never an average of interval means), share of all database time,
@@ -133,7 +135,9 @@ Three SQL functions, called with `supabase-js` `.schema('monitoring').rpc()`:
   window, so the error is at most one poll interval at the window's start. No LIMIT: the
   browser sorts, so sorting by calls or mean cannot miss a row.
 - `query_series(statement_id, window_minutes)`: polls in the window LEFT JOIN the
-  statement's rows. "No calls" is 0 with a NULL mean; "collector was down" is a gap.
+  statement's rows, with the same window rule as `top_queries`. "No calls" is 0 with a NULL mean;
+  "collector was down" is a gap. Each row carries its interval's length, so the chart can show
+  calls per minute.
 - `collector_status()`: last poll time and its age on the database clock.
 
 EXECUTE is granted to `anon, authenticated` explicitly (in `db/monitoring.sql`, only where those
@@ -174,7 +178,9 @@ engineer at 3 AM.
   (default), mean and calls; header buttons with `aria-sort`; rows reachable by keyboard.
   Many buffers for few rows is the missing-index signal (`load.js regress` shows it).
 - **Row click:** the full SQL and two stacked charts on one time axis: mean latency (line) and
-  calls per interval (bars). Two panels, not a dual axis.
+  calls per minute in each interval (bars). Two panels, not a dual axis. Per minute rather than
+  per interval: an interval is longer after a failed poll, and its raw count would look like a
+  burst of calls; with every interval at 15 s the two are the same picture.
 - **States:** loading, error with the message and a retry, empty with the reason (no activity
   in the window, or the collector is not reporting).
 - **Bonus (one):** the window selector with auto-refresh.

@@ -102,6 +102,37 @@ class ReadFunctionsIT {
     }
 
     @Test
+    void perCallColumns_rowsAndBuffersAreTheirOwnSums() throws SQLException {
+        // 2 calls returning 5 rows, touching 30 blocks in memory and 10 read: buffers = hit + read.
+        insertDelta(2, 1, 2, 4.0, 5, 30, 10);
+
+        assertEquals(2.5, single("SELECT rows_per_call FROM monitoring.top_queries(15) WHERE statement_id = 1"), 1e-9);
+        assertEquals(20.0, single("SELECT buffers_per_call FROM monitoring.top_queries(15) WHERE statement_id = 1"), 1e-9);
+    }
+
+    @Test
+    void series_coversTheSameWindowAsTheTable() throws SQLException {
+        // The same interval as in the window test: started 20 minutes ago, ended 14 minutes ago.
+        execute("INSERT INTO monitoring.poll (polled_at, interval_start) VALUES (now() - interval '14 min', now() - interval '20 min')");
+        insertDelta(5, 1, 1000, 1000.0);
+        insertDelta(2, 1, 4, 4.0);
+
+        assertEquals(single("SELECT calls FROM monitoring.top_queries(15) WHERE statement_id = 1"),
+                single("SELECT sum(calls) FROM monitoring.query_series(1, 15)"), 0);
+    }
+
+    @Test
+    void series_reportsEachIntervalsLength_soALongerOneIsNotABurst() throws SQLException {
+        // A poll failed: the next one covers 30 s instead of 15.
+        execute("INSERT INTO monitoring.poll (polled_at, interval_start) VALUES (now(), now() - interval '15 s' - interval '15 s')");
+        insertDelta(5, 1, 20, 20.0);
+
+        assertEquals(30, single("SELECT interval_seconds FROM monitoring.query_series(1, 15) WHERE calls = 20"), 0.001);
+        assertEquals(15, single("SELECT interval_seconds FROM monitoring.query_series(1, 15) ORDER BY polled_at OFFSET 1 LIMIT 1"), 0.001);
+        assertNull(object("SELECT interval_seconds FROM monitoring.query_series(1, 15) ORDER BY polled_at LIMIT 1"), "a gap has no interval");
+    }
+
+    @Test
     void collectorStatus_isMeasuredOnTheDatabaseClock() throws SQLException {
         assertEquals(15, single("SELECT seconds_since_last_poll FROM monitoring.collector_status()"), 1);
         execute("TRUNCATE monitoring.poll CASCADE");
@@ -111,8 +142,13 @@ class ReadFunctionsIT {
     // --- helpers ---
 
     private static void insertDelta(long pollId, long statementId, long calls, double totalMs) throws SQLException {
-        execute("INSERT INTO monitoring.statement_delta VALUES (%d, %d, %d, %s, %d, %d, 0, false)"
-                .formatted(pollId, statementId, calls, totalMs, calls, 10 * calls));
+        insertDelta(pollId, statementId, calls, totalMs, calls, 10 * calls, 0);
+    }
+
+    private static void insertDelta(long pollId, long statementId, long calls, double totalMs,
+                                    long rows, long blocksHit, long blocksRead) throws SQLException {
+        execute("INSERT INTO monitoring.statement_delta VALUES (%d, %d, %d, %s, %d, %d, %d, false)"
+                .formatted(pollId, statementId, calls, totalMs, rows, blocksHit, blocksRead));
     }
 
     private static Connection connect() throws SQLException {
