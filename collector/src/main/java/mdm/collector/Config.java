@@ -45,6 +45,9 @@ public record Config(String jdbcUrl, Properties connectionProperties, Duration p
         properties.setProperty("ApplicationName", "mdm-collector");
         boolean local = uri.getHost().equals("localhost") || uri.getHost().equals("127.0.0.1");
         properties.setProperty("sslmode", local ? "disable" : "require");
+        // pgjdbc waits forever by default. The role's statement_timeout is enforced by the server,
+        // so it cannot help when the network or the pooler is gone; this makes the read fail instead.
+        properties.setProperty("socketTimeout", "30");
 
         int port = uri.getPort() == -1 ? 5432 : uri.getPort();
         String jdbcUrl = "jdbc:postgresql://" + uri.getHost() + ":" + port + uri.getRawPath();

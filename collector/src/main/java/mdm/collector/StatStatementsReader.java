@@ -46,7 +46,11 @@ public final class StatStatementsReader {
         return """
                 SELECT s.userid, s.dbid, s.queryid, s.toplevel, %s AS stats_since,
                        s.calls, s.total_exec_time, s.rows, s.shared_blks_hit, s.shared_blks_read,
-                       r.rolname, s.query
+                       r.rolname,
+                       -- NULL when pg_stat_statements cannot read its query-text file. The row is
+                       -- still kept: dropping it would empty the last snapshot, and the next poll
+                       -- would count every statement's whole lifetime as new.
+                       coalesce(s.query, '<text unavailable>') AS query
                 FROM %s.pg_stat_statements s
                 JOIN pg_roles r ON r.oid = s.userid
                 WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
@@ -56,7 +60,7 @@ public final class StatStatementsReader {
                   AND s.userid <> (SELECT oid FROM pg_roles WHERE rolname = current_user)
                   AND r.rolname <> ALL (?)
                   -- Role DDL is recorded as written, password included; never copy it.
-                  AND s.query !~* '^\\s*(create|alter)\\s+(role|user)\\y'
+                  AND (s.query IS NULL OR s.query !~* '^\\s*(create|alter)\\s+(role|user)\\y')
                 """.formatted(statsSince, schema);
     }
 

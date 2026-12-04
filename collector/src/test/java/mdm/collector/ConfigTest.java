@@ -20,6 +20,7 @@ class ConfigTest {
         assertEquals("mdm_collector.abcdef", config.connectionProperties().getProperty("user"));
         assertEquals("s3cr@t+x", config.connectionProperties().getProperty("password"));
         assertEquals("require", config.connectionProperties().getProperty("sslmode"));
+        assertEquals("30", config.connectionProperties().getProperty("socketTimeout"));
     }
 
     @Test
