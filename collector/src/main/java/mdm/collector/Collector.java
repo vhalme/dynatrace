@@ -88,6 +88,7 @@ public final class Collector {
                 statement.execute("SET extra_float_digits = 3");
             }
             reader = StatStatementsReader.create(connection);
+            connection.commit(); // a SET inside a transaction that rolls back would be undone
         }
         return connection;
     }

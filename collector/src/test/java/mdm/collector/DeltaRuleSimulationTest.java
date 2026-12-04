@@ -43,8 +43,8 @@ class DeltaRuleSimulationTest {
     }
 
     @Test
-    void withoutStatsSince_storedCallsNeverExceedTheTruth() {
-        simulate(false); // PostgreSQL 14-16: the documented limit is a lower bound after some resets
+    void withoutStatsSince_storedCallsEqualTheTruth_exceptAfterAResetPastTheOldCount() {
+        simulate(false); // PostgreSQL 14-16: then only a lower bound, the documented limit
     }
 
     private static void simulate(boolean hasStatsSince) {
@@ -107,8 +107,12 @@ class DeltaRuleSimulationTest {
                             if (delta != null) {
                                 assertEquals(recreated[k], delta.countersRestarted(), "s" + k + " flag; " + context);
                             }
-                        } else {
+                        } else if (recreated[k] && entries.containsKey(k) && snapshot.containsKey(key(k))
+                                && entries.get(k).calls >= snapshot.get(key(k)).counters().calls()) {
+                            // Re-created and already past its old count: invisible without stats_since.
                             assertTrue(calls <= expected, "s" + k + " stored " + calls + " > " + expected + "; " + context);
+                        } else {
+                            assertEquals(expected, calls, "s" + k + " calls, no stats_since; " + context);
                         }
                         truth[k] = 0;
                         recreated[k] = false;

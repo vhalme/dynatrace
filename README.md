@@ -18,7 +18,8 @@ the last 5, 15 or 60 minutes and, for one query, its latency and calls over time
 **Provider: Supabase** (free tier, PostgreSQL 17, session pooler). The UI reads the `monitoring`
 schema through Supabase's Data API with the public key, so there is no backend API of my own.
 
-Needs Java 21, Node 18+, and Docker for the integration tests.
+Needs Java 21, Node 20.19+ for the UI (18+ is enough for `load.js`), and Docker for the
+integration tests.
 
 1. **Database.** In the Supabase SQL editor, as `postgres`:
    1. [`db/collector-role.sql`](db/collector-role.sql): the collector's own role. Replace
@@ -84,7 +85,8 @@ The manual scenarios ran on 2026-12-04 against Supabase with `load.js run`. Scre
      for 1 min. The numbers below are not current." After a restart the two minutes were stored
      as one longer interval, shown as calls per minute, not a burst
      ([stopped](docs/img/5-collector-stopped.png), [restarted](docs/img/6-collector-restarted.png)).
-   - Tests: `CollectorIT.droppedConnection_failsOnePoll_thenReconnects_withNothingLostOrCountedTwice`;
+   - Tests: `CollectorIT.restartedCollector_continuesFromTheStoredSnapshot_countingEachCallOnce`,
+     `CollectorIT.droppedConnection_failsOnePoll_thenReconnects_withNothingLostOrCountedTwice`;
      `store.test.ts`, `format.test.ts` (calls per minute).
 
 ## Key decisions and trade-offs

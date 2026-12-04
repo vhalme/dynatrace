@@ -54,12 +54,14 @@ entry's creation, not per interval, and are not used.
 
 ## 2. One poll is one transaction — Decided 2026-12-04
 
-1. Read `now()` (the database clock) and the entries from `pg_stat_statements`. The
-   extension's schema is looked up once at startup from `pg_extension`, because Supabase has it
-   in `extensions` and a stock server in `public`.
-2. Read the previous poll's time and the last snapshot from the `monitoring` tables.
+1. Read `now()` (the database clock), then the previous poll's time and the last snapshot from
+   the `monitoring` tables.
+2. Read the entries from `pg_stat_statements`. The extension's schema is looked up once per
+   connection from `pg_extension`, because Supabase has it in `extensions` and a stock server in
+   `public`.
 3. `DeltaCalculator.diff(previous, current)`: a pure function, no JDBC.
-4. Insert the poll row, the statements seen for the first time and the `statement_delta` rows;
+4. Insert the poll row, the statements seen for the first time (after reading the stored ids) and
+   the `statement_delta` rows;
    upsert the snapshot rows that changed and delete the ones that disappeared; delete polls
    older than 7 days (their deltas cascade); commit.
 

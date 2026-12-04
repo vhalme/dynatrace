@@ -20,9 +20,10 @@ All of it scales with everything `pg_stat_statements` holds, not with what happe
 
 Each poll, still in one transaction and still reading its starting point from the database:
 
-1. read the previous poll's time, the last snapshot and the statement ids from `monitoring`;
+1. read the previous poll's time and the last snapshot from `monitoring`;
 2. read `pg_stat_statements`, diff against the last snapshot (`DeltaCalculator`, unchanged);
-3. insert the poll, the statements seen for the first time, and the deltas;
+3. insert the poll, the statements seen for the first time (those not among the stored ids), and
+   the deltas;
 4. upsert only the readings that changed, delete only the entries that disappeared; commit.
 
 The collector keeps no state between polls, so a restart or a failed poll needs no rule of its
