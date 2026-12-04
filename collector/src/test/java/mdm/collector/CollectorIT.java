@@ -1,0 +1,221 @@
+package mdm.collector;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/**
+ * The collector against a real PostgreSQL 17 with pg_stat_statements, set up with the repo's own
+ * db/collector-role.sql and db/monitoring.sql. Covers what only a real database shows: exact call
+ * counts, a real reset, own queries left out, and pg_stat_statements' own visibility rules.
+ */
+@Testcontainers
+class CollectorIT {
+
+    @Container
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17")
+            .withCommand("postgres", "-c", "shared_preload_libraries=pg_stat_statements");
+
+    private static final String UI_ROLE = "ui_reader";
+
+    private Collector collector;
+
+    @BeforeAll
+    static void createSchema() throws Exception {
+        try (Connection admin = admin(); Statement statement = admin.createStatement()) {
+            statement.execute("CREATE EXTENSION pg_stat_statements");
+            statement.execute(Files.readString(Path.of("../db/collector-role.sql")).replace("CHANGE-ME", "collector"));
+            statement.execute(Files.readString(Path.of("../db/monitoring.sql")));
+            statement.execute("CREATE ROLE " + UI_ROLE + " LOGIN PASSWORD 'ui'");
+            statement.execute("CREATE TABLE items (id int PRIMARY KEY, name text)");
+            statement.execute("INSERT INTO items SELECT g, 'item ' || g FROM generate_series(1, 1000) g");
+            statement.execute("GRANT SELECT ON items TO " + UI_ROLE);
+        }
+    }
+
+    @BeforeEach
+    void freshState() throws SQLException {
+        try (Connection admin = admin(); Statement statement = admin.createStatement()) {
+            statement.execute("TRUNCATE monitoring.statement_delta, monitoring.poll, monitoring.statement, monitoring.last_snapshot");
+            statement.execute("SELECT pg_stat_statements_reset()");
+        }
+        String url = "postgresql://mdm_collector:collector@" + POSTGRES.getHost() + ":" + POSTGRES.getFirstMappedPort()
+                + "/" + POSTGRES.getDatabaseName();
+        collector = new Collector(Config.fromDatabaseUrl(url, Duration.ofSeconds(15), List.of(UI_ROLE)));
+    }
+
+    @Test
+    void firstPollStoresNoDeltas_thenEachIntervalHasTheExactCalls() throws Exception {
+        run("SELECT name AS probe_exact FROM items WHERE id = ?", 4);
+        collector.pollOnce();
+        assertEquals(0, callsOf("probe_exact"), "the first poll only stores the last snapshot");
+
+        run("SELECT name AS probe_exact FROM items WHERE id = ?", 7);
+        collector.pollOnce();
+        run("SELECT name AS probe_exact FROM items WHERE id = ?", 3);
+        collector.pollOnce();
+
+        assertEquals(10, callsOf("probe_exact"));
+        assertEquals(List.of(7L, 3L), callsPerPoll("probe_exact"));
+    }
+
+    @Test
+    void realReset_thenMoreCallsThanBefore_storesTheTrueCountFlagged() throws Exception {
+        run("SELECT name AS probe_reset FROM items WHERE id = ?", 5);
+        collector.pollOnce();
+
+        adminExecute("SELECT pg_stat_statements_reset()");
+        run("SELECT name AS probe_reset FROM items WHERE id = ?", 8);
+        collector.pollOnce();
+
+        // "current - previous" would store 8 - 5 = 3.
+        assertEquals(8, callsOf("probe_reset"));
+        assertTrue(restartedFlag("probe_reset"));
+    }
+
+    @Test
+    void ownQueries_ignoredRoles_andPasswords_neverReachMonitoring() throws Exception {
+        collector.pollOnce();
+        try (Connection ui = DriverManager.getConnection(POSTGRES.getJdbcUrl(), UI_ROLE, "ui");
+             PreparedStatement statement = ui.prepareStatement("SELECT name AS probe_ui FROM items WHERE id = 1")) {
+            statement.executeQuery().close();
+        }
+        adminExecute("CREATE ROLE someone LOGIN PASSWORD 'secret-in-ddl'");
+        run("SELECT name AS probe_shop FROM items WHERE id = ?", 2);
+        collector.pollOnce();
+        collector.pollOnce();
+
+        assertEquals(2, callsOf("probe_shop"), "the shop's query is collected");
+        assertEquals(0, count("SELECT count(*) FROM monitoring.statement WHERE role_name = 'mdm_collector'"), "own role");
+        assertEquals(0, count("SELECT count(*) FROM monitoring.statement WHERE role_name = '" + UI_ROLE + "'"), "ignored role");
+        assertEquals(0, count("SELECT count(*) FROM monitoring.statement WHERE query LIKE '%secret-in-ddl%'"));
+    }
+
+    @Test
+    void newStatementWhoseFirstRunSpansAPoll_isCounted() throws Exception {
+        collector.pollOnce();
+        // pg_stat_statements shows a statement only after its first execution finishes, with
+        // stats_since at its start: before the poll that follows, yet it was not in the last snapshot.
+        CompletableFuture<Void> slow = CompletableFuture.runAsync(() -> adminExecuteUnchecked("SELECT pg_sleep(2) AS probe_span"));
+        waitUntilRunning("probe_span");
+        collector.pollOnce();
+        slow.get(10, TimeUnit.SECONDS);
+        collector.pollOnce();
+
+        assertEquals(1, callsOf("probe_span"));
+        // The case this test is about: the statement was created before the poll that ran during it.
+        assertEquals(1, count("SELECT count(*) FROM monitoring.last_snapshot ls"
+                + " JOIN monitoring.statement s USING (userid, dbid, queryid, toplevel)"
+                + " WHERE s.query LIKE '%probe_span%'"
+                + " AND ls.stats_since < (SELECT polled_at FROM monitoring.poll ORDER BY id OFFSET 1 LIMIT 1)"));
+    }
+
+    @Test
+    void droppedConnection_failsOnePoll_thenReconnects_withNothingLostOrCountedTwice() throws Exception {
+        run("SELECT name AS probe_drop FROM items WHERE id = ?", 3);
+        collector.pollOnce();
+        run("SELECT name AS probe_drop FROM items WHERE id = ?", 4);
+        collector.pollOnce();
+
+        // Kill the collector's connection, as a pooler restart or a network drop would.
+        adminExecute("SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE usename = 'mdm_collector'");
+        run("SELECT name AS probe_drop FROM items WHERE id = ?", 5);
+        assertThrows(SQLException.class, collector::pollOnce, "the poll on the dead connection fails");
+        collector.pollOnce();
+
+        // The 5 calls land in the poll after the reconnect: none lost, none counted twice.
+        assertEquals(List.of(4L, 5L), callsPerPoll("probe_drop"));
+    }
+
+    // --- helpers ---
+
+    private static Connection admin() throws SQLException {
+        return DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+    }
+
+    /** The shop's workload: one statement run {@code times} times as the admin role. */
+    private static void run(String sql, int times) throws SQLException {
+        try (Connection shop = admin(); PreparedStatement statement = shop.prepareStatement(sql)) {
+            for (int i = 1; i <= times; i++) {
+                statement.setInt(1, i);
+                statement.executeQuery().close();
+            }
+        }
+    }
+
+    private static void adminExecute(String sql) throws SQLException {
+        try (Connection admin = admin(); Statement statement = admin.createStatement()) {
+            statement.execute(sql);
+        }
+    }
+
+    private static void adminExecuteUnchecked(String sql) {
+        try {
+            adminExecute(sql);
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Waits until the marker's statement is executing in another session. */
+    private static void waitUntilRunning(String marker) throws Exception {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            if (count("SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND pid <> pg_backend_pid()"
+                    + " AND query LIKE '%" + marker + "%'") > 0) {
+                return;
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError(marker + " never started");
+    }
+
+    private static long callsOf(String marker) throws SQLException {
+        return count("SELECT coalesce(sum(d.calls), 0) FROM monitoring.statement_delta d"
+                + " JOIN monitoring.statement s ON s.id = d.statement_id WHERE s.query LIKE '%" + marker + "%'");
+    }
+
+    private static List<Long> callsPerPoll(String marker) throws SQLException {
+        try (Connection admin = admin(); Statement statement = admin.createStatement();
+             ResultSet rs = statement.executeQuery("SELECT d.calls FROM monitoring.statement_delta d"
+                     + " JOIN monitoring.statement s ON s.id = d.statement_id WHERE s.query LIKE '%" + marker + "%'"
+                     + " ORDER BY d.poll_id")) {
+            List<Long> calls = new java.util.ArrayList<>();
+            while (rs.next()) {
+                calls.add(rs.getLong(1));
+            }
+            return calls;
+        }
+    }
+
+    private static boolean restartedFlag(String marker) throws SQLException {
+        return count("SELECT count(*) FROM monitoring.statement_delta d JOIN monitoring.statement s ON s.id = d.statement_id"
+                + " WHERE s.query LIKE '%" + marker + "%' AND d.counters_restarted") > 0;
+    }
+
+    private static long count(String sql) throws SQLException {
+        try (Connection admin = admin(); Statement statement = admin.createStatement();
+             ResultSet rs = statement.executeQuery(sql)) {
+            rs.next();
+            return rs.getLong(1);
+        }
+    }
+}
