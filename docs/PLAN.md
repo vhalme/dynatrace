@@ -7,7 +7,7 @@ Budget: about 4 hours of build, as the brief asks; review and README on top.
 | # | What | State |
 |---|---|---|
 | 0 | Repo set up: brief, design, plan | done |
-| 1 | Supabase project; `node load.js check`, `seed`; verify the facts listed in DESIGN.md §8 on the real server; JDK 21 | open |
+| 1 | Supabase project; `node load.js check`, `seed`; verify the facts listed in DESIGN.md §8 on the real server; JDK 21 | done 2026-12-04 |
 | 2 | DESIGN.md updated with what phase 1 found; ADRs for the delta rule, exclusion by role, tables, read functions | open |
 | 3 | `db/monitoring.sql`; collector records, `DeltaCalculator`, unit tests | open |
 | 4 | Reader, store, `Collector`, `Main`; Testcontainers integration test | open |

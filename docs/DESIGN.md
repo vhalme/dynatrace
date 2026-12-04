@@ -61,7 +61,7 @@ lost and nothing counted twice. A restarted collector continues from the stored 
 Replacing the whole baseline (a few hundred rows) is chosen for being obviously correct:
 after a poll the table is exactly what was read.
 
-## 3. The tool's own queries — Decided 2026-12-04, pending the check in §8
+## 3. The tool's own queries — Decided 2026-12-04, verified on Supabase (§8)
 
 Excluded by identity, not by query text.
 
@@ -161,17 +161,19 @@ engineer at 3 AM.
 Tests: Vitest for the pure functions (sorting, formatting). No component test; that would be
 a second bonus.
 
-## 8. To verify on the real server (phase 1)
+## 8. Verified on the real server — 2026-12-04
 
-- PostgreSQL major version; `stats_since` present.
-- `postgres` can create `mdm_collector` and `GRANT pg_monitor` to it; the role connects
-  through the session pooler as `mdm_collector.<project-ref>` and sees other roles' `queryid`.
-- `mdm_collector` has USAGE on the `extensions` schema. If it cannot be granted: a
-  `postgres`-owned view in `monitoring` over `pg_stat_statements`, with SELECT revoked from the
-  API roles.
-- `pg_stat_statements_reset()` is allowed for `postgres`.
-- Which roles appear in `pg_stat_statements` on an idle project (sets the `IGNORED_ROLES` default).
-- An `.rpc()` call into `monitoring` works with the anon key.
+Supabase free tier, West EU (Ireland), session pooler.
+
+| Fact | Result |
+|---|---|
+| PostgreSQL version | 17.12; `pg_stat_statements` 1.11 in schema `extensions`, `stats_since` present |
+| Settings | `max` 5000, `track` top, `track_utility` on, `save` on |
+| `postgres` | not a superuser; holds `pg_monitor` with admin option and USAGE on `extensions` with grant option; may run `pg_stat_statements_reset()` |
+| `mdm_collector` | created, `pg_monitor` and USAGE on `extensions` granted, `statement_timeout` 10 s set on the role; connects through the pooler as `mdm_collector.<project-ref>`; sees other roles' `queryid` and text |
+| Roles in `pg_stat_statements` on an idle project | Supabase's own services (`supabase_auth_admin`, `supabase_storage_admin`, `supabase_admin`), `authenticator`, `pgbouncer` (the pooler's auth lookup), `postgres` |
+
+Still to verify in phase 5: an `.rpc()` call into `monitoring` with the anon key.
 
 ## 9. Left out on purpose
 
