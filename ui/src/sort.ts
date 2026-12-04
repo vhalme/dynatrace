@@ -1,4 +1,4 @@
-import type { TopQuery } from './api'
+import type { TopQuery } from './derive'
 
 /** The three orders the brief asks for: by total time (default), mean time and calls. */
 export type SortKey = 'total_exec_time_ms' | 'mean_exec_time_ms' | 'calls'

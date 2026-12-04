@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { TopQuery } from './api'
+import type { TopQuery } from './derive'
 import { sortQueries } from './sort'
 
 const query = (statement_id: number, total: number, mean: number, calls: number): TopQuery => ({
