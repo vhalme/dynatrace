@@ -12,6 +12,7 @@ Budget: about 4 hours of build, as the brief asks; review and README on top.
 | 3 | `db/monitoring.sql`; collector records, `DeltaCalculator`, unit tests | done 2026-12-04 |
 | 4 | Reader, store, `Collector`, `Main` (PR #1); Testcontainers integration test | done 2026-12-04 |
 | 5 | Read functions and grants (PR #3); UI: table, detail with charts, states, window selector with auto-refresh | done 2026-12-04 |
+| 5b | Collector writes only what changed (ADR 0007); simulation test of the delta rule | done 2026-12-04 |
 | 6 | Manual scenarios with `load.js run`, `regress`, `heal`, `reset`; screenshots | open |
 | 7 | README: run, provider, decisions, use cases with verification, AI use (from AI-LOG), next steps | open |
 | 8 | Review pass: fresh clone runs from the README; no secrets in `git log -p` | open |

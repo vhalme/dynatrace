@@ -69,7 +69,7 @@ database. As a Java function every rule has a unit test that runs in millisecond
 - Restart and reset handling lives in one place, `DeltaCalculator`, and its tests.
 - Storage grows with active statements per poll, not with text size; polls older than
   7 days are deleted, and their deltas go with them (`ON DELETE CASCADE`).
-- `last_snapshot` is rewritten every poll (delete and insert, a few hundred rows). Upserting only the
-  changed rows is cheaper and listed as a next step.
+- `last_snapshot` was first rewritten every poll (delete and insert); since ADR 0007 only the changed
+  rows are written.
 - Rows in `statement` are never deleted. They are few (bounded by `pg_stat_statements.max`, 5000)
   and the history of an evicted statement keeps its text.

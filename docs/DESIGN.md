@@ -57,14 +57,16 @@ entry's creation, not per interval, and are not used.
 1. Read `now()` (the database clock) and the entries from `pg_stat_statements`. The
    extension's schema is looked up once at startup from `pg_extension`, because Supabase has it
    in `extensions` and a stock server in `public`.
-2. Load the previous poll and the last snapshot from `monitoring`.
+2. Take the previous poll and the last snapshot from the collector's cache of the database
+   (reloaded first if the newest stored poll is not the cached one).
 3. `DeltaCalculator.diff(previous, current)`: a pure function, no JDBC.
-4. Insert the poll row, insert new `statement` rows, insert `statement_delta` rows,
-   replace `last_snapshot` (delete all, batch insert), delete polls older than 7 days
-   (their deltas cascade), commit.
+4. Insert the poll row, the statements seen for the first time and the `statement_delta` rows;
+   upsert the snapshot rows that changed and delete the ones that disappeared; delete polls
+   older than 7 days (their deltas cascade); commit; then update the cache.
 
-The last snapshot lives in the database and is replaced in the same transaction as the deltas
-are written. A failed poll writes nothing, so the next one diffs against the old last snapshot:
+Only what changed is written: about 30 statements per poll instead of about 190 (ADR 0007). The
+last snapshot lives in the database and is updated in the same transaction as the deltas are
+written; the collector's memory is only a cache of it, loaded with each connection. A failed poll writes nothing, so the next one diffs against the old last snapshot:
 one longer interval, nothing lost and nothing counted twice. A restarted collector continues
 from the stored last snapshot.
 
@@ -73,9 +75,6 @@ from the same last snapshot and store the same interval twice. Nothing in this a
 two; the README says so. In production, where a rolling deployment briefly runs the old and the
 new instance together, a transaction-scoped advisory lock taken as the poll's first statement
 would make a second collector skip (ADR 0004).
-
-Replacing the whole last snapshot (a few hundred rows) is chosen for being obviously correct:
-after a poll the table is exactly what was read.
 
 ## 3. The tool's own queries — Decided 2026-12-04, verified on Supabase (§8)
 
@@ -160,7 +159,7 @@ transaction and a pure function; a framework would add more than it saves.
 | `DeltaCalculator` | the table in §1 |
 | `StatStatementsReader` | the one SELECT on `pg_stat_statements` |
 | `MonitoringStore` | previous poll, last snapshot, writes |
-| `Collector` | `pollOnce()`: the transaction in §2 |
+| `Collector` | `pollOnce()`: the transaction in §2; holds the cache of the last committed poll |
 
 One thread, so no shared mutable state. Sleeping a full interval after each poll (fixed delay,
 not fixed rate): a slow poll is never followed at once by another on a database that is already
@@ -228,7 +227,7 @@ anon key; legacy anon keys are retired in 2027):
 
 ## 9. Left out on purpose
 
-Upserting only the changed last-snapshot rows; fetching query text only for new entries;
+Fetching query text only for new entries (measured: 0.4 ms per poll at this size, ADR 0007);
 percentiles (the view has only mean and stddev, and a mean hides the tail); plan capture and
 plan-change detection (buffers per call is the cheap proxy shown today); a sessions view from
 `pg_stat_activity`; an advisory lock per poll for deployments that can run two collectors;
